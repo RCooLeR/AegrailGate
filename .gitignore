@@ -1,0 +1,8 @@
+/go.work
+/go.work.sum
+/aegrail-gate
+/aegrail-gate.exe
+/state/
+/examples/admin-token.txt
+.env
+.env.*

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:aegrail-gate:policy:1",
+  "title": "Aegrail Gate site policy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "mode"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "mode": {"enum": ["detect-only", "enforce"]},
+    "exceptions": {
+      "description": "An omitted or null list means no exceptions. Each ID must also be an eligible detector in the pinned rule bundle.",
+      "type": ["array", "null"],
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rule_id", "method", "route"],
+        "properties": {
+          "rule_id": {"type": "integer", "minimum": 1, "maximum": 999999999},
+          "method": {"enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]},
+          "route": {
+            "type": "string", "maxLength": 128, "pattern": "^/[A-Za-z0-9/._~-]*$",
+            "not": {"pattern": "//|/\\.{1,2}(/|$)"},
+            "description": "One exact canonical escaped path. Query strings do not participate in matching."
+          }
+        }
+      }
+    }
+  }
+}

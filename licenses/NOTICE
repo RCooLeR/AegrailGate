@@ -1,0 +1,17 @@
+AegrailGate includes OWASP Coraza v3.8.1 and the Coraza Core Ruleset
+Go bundle v4.31.0, containing unmodified OWASP CRS v4.31.0 rules and
+Coraza v3.8.1 recommended configuration, under Apache License 2.0.
+
+Coraza: Copyright 2022 Juan Pablo Tosso and the OWASP Coraza contributors.
+Coraza Core Ruleset: Copyright 2025 The OWASP Coraza contributors.
+OWASP CRS: Copyright (c) 2006-2020 Trustwave and contributors.
+Copyright (c) 2021-2026 CRS project. All rights reserved.
+
+https://github.com/corazawaf/coraza
+https://github.com/corazawaf/coraza-coreruleset
+https://github.com/coreruleset/coreruleset
+
+The pinned module archives contain no separate upstream NOTICE file.
+Copies of their license texts accompany this notice. This notice records
+origin and attribution; it does not replace those licenses.
+

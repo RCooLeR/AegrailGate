@@ -1,0 +1,278 @@
+package gate
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	corazaconf "github.com/corazawaf/coraza-coreruleset/coraza/v3"
+	coreruleset "github.com/corazawaf/coraza-coreruleset/crs/v4"
+	"github.com/corazawaf/coraza/v3"
+	"github.com/jcchavezs/mergefs"
+)
+
+const maxRequestBody = 1 << 20
+const DemoRuleID = 100001
+
+// Coraza joins include names with OS separators; embedded fs paths use slashes.
+type ruleFS struct{ fs.FS }
+
+func (f ruleFS) Open(name string) (fs.File, error) {
+	return f.FS.Open(strings.ReplaceAll(name, `\`, "/"))
+}
+func (f ruleFS) ReadFile(name string) ([]byte, error) {
+	return fs.ReadFile(f.FS, strings.ReplaceAll(name, `\`, "/"))
+}
+
+type corazaEngine struct {
+	base      coraza.WAF
+	scoped    map[string]int
+	mode      string
+	active    chan struct{}
+	detectors map[int]bool
+}
+
+func compilePolicy(p Policy) (engine, error)     { return buildEngine(p, false) }
+func compileDemoPolicy(p Policy) (engine, error) { return buildEngine(p, true) }
+
+func buildEngine(p Policy, demo bool) (engine, error) {
+	eligible := eligibleRuleIDs()
+	level := p.ParanoiaLevel
+	if level == 0 {
+		level = 1
+	}
+	if level < 1 || level > 4 {
+		return nil, fmt.Errorf("paranoia level must be between 1 and 4")
+	}
+	for _, id := range p.DisabledRules {
+		if !eligible[id] && !(demo && id == DemoRuleID) {
+			return nil, fmt.Errorf("rule cannot be disabled")
+		}
+	}
+	groups := map[string][]int{}
+	for _, ex := range p.Exceptions {
+		// Never remove CRS setup, anomaly evaluation, or inbound blocking rules.
+		if !eligible[ex.RuleID] && !(demo && ex.RuleID == DemoRuleID) {
+			return nil, fmt.Errorf("rule cannot be excluded")
+		}
+		groups[ex.Method+" "+ex.Route] = append(groups[ex.Method+" "+ex.Route], ex.RuleID)
+	}
+	scopes := map[string]int{}
+	makeWAF := func() (coraza.WAF, error) {
+		directives := "SecRuleEngine On\nSecAuditEngine Off\nSecDebugLogLevel 0\nSecRequestBodyAccess On\nSecRequestBodyLimit 1048576\nSecRequestBodyInMemoryLimit 1048576\nSecRequestBodyLimitAction Reject\nSecResponseBodyAccess Off\n"
+		cfg := coraza.NewWAFConfig().WithRootFS(ruleFS{mergefs.Merge(coreruleset.FS, corazaconf.FS)}).WithDirectivesFromFile("@coraza.conf-recommended").WithDirectives(directives).WithDirectivesFromFile("@crs-setup.conf.example")
+		cfg = cfg.WithDirectives(fmt.Sprintf(`SecAction "id:1100000,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d'"`, level, level))
+		for key, ids := range groups {
+			index := len(scopes) + 1
+			scopes[key] = index
+			actions := fmt.Sprintf("id:%d,phase:1,pass,nolog", 1100000+index)
+			for _, id := range ids {
+				actions += ",ctl:ruleRemoveById=" + strconv.Itoa(id)
+			}
+			cfg = cfg.WithDirectives(fmt.Sprintf(`SecRule REQUEST_HEADERS:X-AegrailGate-Internal-Scope "@streq %d" "%s"`, index, actions))
+		}
+		cfg = cfg.WithDirectivesFromFile("@owasp_crs/*.conf")
+		if demo {
+			cfg = cfg.WithDirectives(`SecRule REQUEST_HEADERS:X-AegrailGate-Demo "@streq marker" "id:100001,phase:1,deny,status:403,nolog"`)
+		}
+		for _, id := range p.DisabledRules {
+			cfg = cfg.WithDirectives("SecRuleRemoveById " + strconv.Itoa(id))
+		}
+		return coraza.NewWAF(cfg)
+	}
+	base, err := makeWAF()
+	if err != nil {
+		return nil, fmt.Errorf("compile bundled rules: %w", err)
+	}
+	if demo {
+		eligible[DemoRuleID] = true
+	}
+	e := &corazaEngine{base: base, scoped: scopes, mode: p.Mode, active: make(chan struct{}, 8), detectors: eligible}
+	return e, nil
+}
+
+func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWriter, r *http.Request, emit func(Event)) {
+	requestID := gateRequestID(r)
+	r.Header.Set("X-Request-ID", requestID)
+	r.Header.Del("X-AegrailGate-Internal-Scope")
+	w.Header().Set("X-Request-ID", requestID)
+	acquired := false
+	select {
+	case e.active <- struct{}{}:
+		acquired = true
+		defer func() {
+			if acquired {
+				<-e.active
+			}
+		}()
+	default:
+		emit(Event{Time: time.Now().UTC(), SiteID: siteID, Route: "site", Action: "rejected", RequestID: requestID})
+		http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	route := "site"
+	waf := e.base
+	scope := e.scoped[r.Method+" "+r.URL.EscapedPath()]
+	if scope != 0 {
+		route = "exception-route"
+	}
+	event := func(id int, action string) {
+		emit(Event{Time: time.Now().UTC(), SiteID: siteID, Route: route, RuleID: id, Action: action, RequestID: requestID})
+	}
+	reject := func(code int) { event(0, "rejected"); http.Error(w, http.StatusText(code), code) }
+	if r.Method == http.MethodConnect || r.ProtoMajor < 1 || r.ProtoMajor > 2 || r.Header.Get("Upgrade") != "" || r.Header.Get("Content-Encoding") != "" || len(r.Trailer) > 0 {
+		reject(http.StatusUnsupportedMediaType)
+		return
+	}
+	if r.ContentLength > maxRequestBody {
+		reject(http.StatusRequestEntityTooLarge)
+		return
+	}
+	var body []byte
+	if r.Body != nil && r.Body != http.NoBody {
+		rc := http.NewResponseController(w)
+		// A real server must expose read deadlines, including through Unwrap wrappers.
+		if err := rc.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			reject(http.StatusServiceUnavailable)
+			return
+		}
+		var err error
+		body, err = io.ReadAll(io.LimitReader(r.Body, maxRequestBody+1))
+		_ = r.Body.Close()
+		_ = rc.SetReadDeadline(time.Time{})
+		if err != nil {
+			reject(http.StatusBadRequest)
+			return
+		}
+		if len(body) > maxRequestBody {
+			reject(http.StatusRequestEntityTooLarge)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	tx := waf.NewTransaction()
+	defer func() {
+		if tx != nil {
+			_ = tx.Close()
+		}
+	}()
+	client, port, _ := net.SplitHostPort(r.RemoteAddr)
+	clientPort, _ := strconv.Atoi(port)
+	server, serverPort := "", 0
+	if addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		var p string
+		server, p, _ = net.SplitHostPort(addr.String())
+		serverPort, _ = strconv.Atoi(p)
+	}
+	tx.ProcessConnection(client, clientPort, server, serverPort)
+	tx.ProcessURI(r.URL.RequestURI(), r.Method, r.Proto)
+	tx.SetServerName(r.Host)
+	tx.AddRequestHeader("Host", r.Host)
+	if scope != 0 {
+		tx.AddRequestHeader("X-AegrailGate-Internal-Scope", strconv.Itoa(scope))
+	}
+	if r.ContentLength >= 0 {
+		tx.AddRequestHeader("Content-Length", strconv.FormatInt(r.ContentLength, 10))
+	}
+	for _, encoding := range r.TransferEncoding {
+		tx.AddRequestHeader("Transfer-Encoding", encoding)
+	}
+	for key, values := range r.Header {
+		if strings.EqualFold(key, "Content-Length") || strings.EqualFold(key, "Transfer-Encoding") || strings.EqualFold(key, "X-AegrailGate-Internal-Scope") {
+			continue
+		}
+		for _, value := range values {
+			tx.AddRequestHeader(key, value)
+		}
+	}
+	interruption := tx.ProcessRequestHeaders()
+	if interruption == nil {
+		var err error
+		interruption, _, err = tx.WriteRequestBody(body)
+		if err != nil {
+			reject(http.StatusBadRequest)
+			return
+		}
+		if interruption == nil {
+			interruption, err = tx.ProcessRequestBody()
+			if err != nil {
+				reject(http.StatusBadRequest)
+				return
+			}
+		}
+	}
+	if interruption != nil && interruption.RuleID >= 200001 && interruption.RuleID <= 200009 {
+		reject(http.StatusBadRequest)
+		return
+	}
+	action := "detected"
+	if e.mode == "enforce" && interruption != nil {
+		action = "blocked"
+	}
+	seen := map[int]bool{}
+	for _, m := range tx.MatchedRules() {
+		id := m.Rule().ID()
+		if !e.detectors[id] {
+			continue
+		}
+		if !seen[id] {
+			seen[id] = true
+			event(id, action)
+		}
+	}
+	if interruption != nil && !seen[interruption.RuleID] {
+		event(interruption.RuleID, action)
+	}
+	if interruption != nil && e.mode == "enforce" {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	// Do not normalize, decode, or reserialize the request forwarded to the application.
+	_ = tx.Close()
+	tx = nil
+	<-e.active
+	acquired = false
+	next.ServeHTTP(w, r)
+}
+
+// Exclusions apply only to existing inbound scoring detections in the pinned bundle.
+// Flow control and threshold evaluation can never be excluded.
+func eligibleRuleIDs() map[int]bool {
+	result := map[int]bool{}
+	for id := range installedEligibleIDs() {
+		result[id] = true
+	}
+	return result
+}
+
+var installedEligibleIDs = sync.OnceValue(func() map[int]bool {
+	result := map[int]bool{}
+	files, _ := fs.Glob(coreruleset.FS, "@owasp_crs/REQUEST-*.conf")
+	for _, name := range files {
+		data, err := fs.ReadFile(coreruleset.FS, name)
+		if err != nil {
+			continue
+		}
+		for _, rule := range bundledDirectives(data) {
+			if !strings.Contains(rule, "setvar:'tx.inbound_anomaly_score_pl") || strings.Contains(rule, "skipAfter:") || strings.Contains(rule, "ctl:") {
+				continue
+			}
+			match := catalogID.FindStringSubmatch(rule)
+			if len(match) != 2 {
+				continue
+			}
+			id, _ := strconv.Atoi(match[1])
+			if id >= 911000 && id < 945000 {
+				result[id] = true
+			}
+		}
+	}
+	return result
+})

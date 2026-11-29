@@ -1,0 +1,155 @@
+package gate
+
+import (
+	"bufio"
+	"bytes"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+type deadlineRecorder struct{ *httptest.ResponseRecorder }
+
+func (deadlineRecorder) SetReadDeadline(time.Time) error { return nil }
+
+func TestDemoModesAndExactException(t *testing.T) {
+	for _, mode := range []string{"detect-only", "enforce"} {
+		e, err := compileDemoPolicy(Policy{SchemaVersion: 1, Mode: mode, Exceptions: []Exception{{RuleID: DemoRuleID, Route: "/allowed", Method: "GET"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"/private-id-42?token=secret", "/allowed", "/allowed/child", "/%61llowed"} {
+			r := httptest.NewRequest("GET", path, nil)
+			r.Header.Set("X-AegrailGate-Demo", "marker")
+			r.Header.Set("X-Request-ID", "untrusted")
+			r.Header.Set("X-AegrailGate-Internal-Scope", "1")
+			w := httptest.NewRecorder()
+			called := false
+			events := []Event{}
+			e.serve("one", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true; w.WriteHeader(204) }), w, r, func(ev Event) { events = append(events, ev) })
+			want := mode == "detect-only" || path == "/allowed"
+			if called != want {
+				t.Errorf("%s %s called=%v", mode, path, called)
+			}
+			for _, ev := range events {
+				if len(ev.RequestID) != 32 || ev.RequestID != w.Header().Get("X-Request-ID") {
+					t.Fatal("missing request correlation")
+				}
+				if strings.Contains(ev.Route, "private") || strings.Contains(ev.Route, "secret") {
+					t.Fatal("request data leaked")
+				}
+			}
+			if path != "/allowed" {
+				found := false
+				for _, ev := range events {
+					if ev.RuleID == DemoRuleID {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatal("marker event missing")
+				}
+			}
+		}
+	}
+}
+
+func TestInspectionPreservesRawBodyAndURL(t *testing.T) {
+	e, err := compilePolicy(Policy{SchemaVersion: 1, Mode: "detect-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte("a=%2f&b=two+words&b=three")
+	r := httptest.NewRequest("POST", "/some%2fpath?x=%2f&x=two+words", bytes.NewReader(raw))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	originalURI := r.RequestURI
+	w := deadlineRecorder{httptest.NewRecorder()}
+	called := false
+	e.serve("one", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		got, _ := io.ReadAll(r.Body)
+		if !bytes.Equal(got, raw) || r.RequestURI != originalURI {
+			t.Fatal("request modified")
+		}
+	}), w, r, func(Event) {})
+	if !called {
+		t.Fatalf("not forwarded: %d", w.Code)
+	}
+}
+
+func TestBodyAndProtocolFailClosed(t *testing.T) {
+	e, err := compilePolicy(Policy{SchemaVersion: 1, Mode: "detect-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"large", "deadline", "coding", "upgrade"} {
+		r := httptest.NewRequest("POST", "/", strings.NewReader("hello"))
+		w := httptest.NewRecorder()
+		want := 503
+		switch kind {
+		case "large":
+			r.ContentLength = maxRequestBody + 1
+			want = 413
+		case "coding":
+			r.Header.Set("Content-Encoding", "gzip")
+			want = 415
+		case "upgrade":
+			r.Header.Set("Upgrade", "websocket")
+			want = 415
+		}
+		e.serve("one", http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("unsafe request forwarded") }), w, r, func(Event) {})
+		if w.Code != want {
+			t.Errorf("%s status=%d", kind, w.Code)
+		}
+	}
+}
+
+func TestUnsafeExceptionsRejected(t *testing.T) {
+	for _, id := range []int{900000, 911011, 949110, 980130, DemoRuleID, 999999} {
+		if _, err := compilePolicy(Policy{SchemaVersion: 1, Mode: "enforce", Exceptions: []Exception{{RuleID: id, Route: "/", Method: "GET"}}}); err == nil {
+			t.Errorf("accepted %d", id)
+		}
+	}
+	if !eligibleRuleIDs()[911100] {
+		t.Fatal("actual scoring detector missing")
+	}
+}
+
+func TestUnknownBodyLimitAndRealReadTimeout(t *testing.T) {
+	e, err := compilePolicy(Policy{SchemaVersion: 1, Mode: "enforce"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unsafe body reached backend") })
+	r := httptest.NewRequest("POST", "/", strings.NewReader(strings.Repeat("x", maxRequestBody+1)))
+	r.ContentLength = -1
+	w := deadlineRecorder{httptest.NewRecorder()}
+	e.serve("one", next, w, r, func(Event) {})
+	if w.Code != 413 {
+		t.Fatalf("unknown body limit: %d", w.Code)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { e.serve("one", next, w, r, func(Event) {}) }))
+	defer server.Close()
+	conn, err := net.DialTimeout("tcp", strings.TrimPrefix(server.URL, "http://"), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
+	_, err = io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 400 {
+		t.Fatalf("body timeout: %d", response.StatusCode)
+	}
+}

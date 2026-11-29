@@ -1,0 +1,15 @@
+# Only source and distribution notices enter the build context.
+**
+!go.mod
+!go.sum
+!*.go
+!admin.html
+!cmd/
+!cmd/**/
+!cmd/**/*.go
+!internal/
+!internal/**/
+!internal/**/*.go
+!licenses/
+!licenses/*
+**/*_test.go
