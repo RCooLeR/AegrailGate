@@ -179,3 +179,74 @@ func TestAdminTrafficCountsFiltersAndRuleLink(t *testing.T) {
 		t.Fatal("actual rule catalog is not paginated")
 	}
 }
+
+// Adapters with their own screens read live traffic and temporary blocks from the scoped JSON
+// state and release a block with a JSON change; the panel's form post keeps working.
+func TestAdminJSONTrafficBlocksAndUnblock(t *testing.T) {
+	s, err := OpenDemo(filepath.Join(t.TempDir(), "policy.json"), []string{"one", "two"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.recordHit(s.sites["one"], Hit{SiteID: "one", IP: "192.0.2.7", Route: "Site page", Method: "GET", Status: 200, Action: "allowed", Class: "other", RequestID: "first"})
+	s.recordHit(s.sites["two"], Hit{SiteID: "two", IP: "198.51.100.9", Route: "Site page", Method: "GET", Status: 200, Action: "allowed", Class: "other", RequestID: "foreign"})
+	limits := effectiveProtection(nil)
+	limits.RequestsPerMinute = 1
+	for _, ip := range []string{"192.0.2.10", "192.0.2.11"} {
+		for range 2 {
+			s.sites["one"].guard.before(limits, controlRequest("GET", "/catalog", ip))
+		}
+	}
+	state := func() siteView {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/security", nil)
+		request.Header.Set("Accept", "application/json")
+		response := httptest.NewRecorder()
+		s.Admin("one").ServeHTTP(response, request)
+		var v adminView
+		if response.Code != 200 || decodeStrict(response.Body, &v) != nil || len(v.Sites) != 1 {
+			t.Fatalf("JSON state HTTP %d: %s", response.Code, response.Body.String())
+		}
+		return v.Sites[0]
+	}
+	current := state()
+	if len(current.Traffic) != 1 || current.Traffic[0].RequestID != "first" || current.Traffic[0].IP != "192.0.2.7" {
+		t.Fatalf("scoped JSON traffic: %+v", current.Traffic)
+	}
+	if len(current.Blocks) != 2 || current.Blocks[0].IP != "192.0.2.10" || current.Blocks[0].Reason != "rate-limit" {
+		t.Fatalf("JSON blocks: %+v", current.Blocks)
+	}
+	change := func(body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/security", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		s.Admin("one").ServeHTTP(response, request)
+		return response
+	}
+	version := strconv.FormatInt(current.Active.Version, 10)
+	if response := change(`{"site_id":"one","expected_version":` + version + `,"action":"unblock-temporary","ip":"192.0.2.10"}`); response.Code != 200 {
+		t.Fatalf("JSON unblock HTTP %d: %s", response.Code, response.Body.String())
+	}
+	if response := change(`{"site_id":"one","expected_version":` + version + `,"action":"unblock-temporary","ip":"192.0.2.10"}`); response.Code != 422 {
+		t.Fatalf("repeated JSON unblock HTTP %d", response.Code)
+	}
+	if response := change(`{"site_id":"one","expected_version":` + version + `0,"action":"unblock-temporary","ip":"192.0.2.11"}`); response.Code != 409 {
+		t.Fatalf("stale JSON unblock HTTP %d", response.Code)
+	}
+	if response := change(`{"site_id":"two","expected_version":1,"action":"unblock-temporary","ip":"198.51.100.9"}`); response.Code != 404 {
+		t.Fatalf("foreign JSON unblock HTTP %d", response.Code)
+	}
+	if blocks := state().Blocks; len(blocks) != 1 || blocks[0].IP != "192.0.2.11" {
+		t.Fatalf("blocks after JSON unblock: %+v", blocks)
+	}
+	form := httptest.NewRequest(http.MethodPost, "/security?tab=brute", strings.NewReader(url.Values{"site_id": {"one"}, "expected_version": {version},
+		"section": {"access"}, "action": {"unblock-temporary"}, "ip": {"192.0.2.11"}}.Encode()))
+	form.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	s.Admin("one").ServeHTTP(response, form)
+	if response.Code != 303 || len(state().Blocks) != 0 {
+		t.Fatalf("form unblock HTTP %d", response.Code)
+	}
+	if v := s.view("one"); v.Sites[0].Traffic != nil || v.Sites[0].Blocks != nil {
+		t.Fatal("the panel's own view gained traffic or blocks")
+	}
+}

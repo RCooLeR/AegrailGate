@@ -33,6 +33,10 @@ type siteView struct {
 	Active  Revision   `json:"active"`
 	History []Revision `json:"history"`
 	Events  []Event    `json:"events"`
+	// Filled for JSON reads only: the private operator data that the Live traffic
+	// and Brute force tabs already show, for adapters that render their own screens.
+	Traffic []Hit            `json:"traffic"`
+	Blocks  []TemporaryBlock `json:"blocks"`
 }
 type adminView struct {
 	Sites []siteView `json:"sites"`
@@ -60,7 +64,7 @@ func (s *Store) view(scope string) adminView {
 				events = append(events, site.events[i])
 			}
 		}
-		v.Sites = append(v.Sites, siteView{id, history[0], history, events})
+		v.Sites = append(v.Sites, siteView{ID: id, Active: history[0], History: history, Events: events})
 	}
 	return v
 }
@@ -70,6 +74,8 @@ type changeRequest struct {
 	ExpectedVersion int64  `json:"expected_version"`
 	Action          string `json:"action"`
 	Policy          Policy `json:"policy"`
+	// IP names the temporary block that action "unblock-temporary" clears.
+	IP string `json:"ip,omitempty"`
 }
 
 type adminTab struct{ ID, Label string }
@@ -153,8 +159,12 @@ func (s *Store) Admin(scope string) http.Handler {
 				change.Policy, change.Action, err = s.mergeAdminForm(current.Active.Policy, r.PostForm)
 			}
 			if err == nil {
-				if change.Action == "unblock-temporary" && !jsonBody {
-					err = s.unblock(selected, change.ExpectedVersion, r.PostForm.Get("ip"))
+				if change.Action == "unblock-temporary" {
+					ip := change.IP
+					if !jsonBody {
+						ip = r.PostForm.Get("ip")
+					}
+					err = s.unblock(selected, change.ExpectedVersion, ip)
 				} else {
 					err = s.change(selected, change.ExpectedVersion, change.Action, change.Policy)
 				}
@@ -190,6 +200,9 @@ func (s *Store) Admin(scope string) http.Handler {
 			return
 		}
 		if jsonResponse {
+			for i := range v.Sites {
+				v.Sites[i].Traffic, v.Sites[i].Blocks = s.traffic(v.Sites[i].ID), s.blocks(v.Sites[i].ID)
+			}
 			w.Header().Set("Content-Type", "application/json")
 			if r.Method != http.MethodHead {
 				_ = json.NewEncoder(w).Encode(v)

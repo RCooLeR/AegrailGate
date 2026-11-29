@@ -59,6 +59,8 @@ server.Handler = store.Middleware("publishing", applicationHandler)
 
 Import `github.com/RCooLeR/AegrailGate` as `gate`. Bind the site ID from trusted application configuration before dispatch. The host server must set HTTP deadlines and header limits. Body-bearing requests require a response writer with read-deadline support. To mount the operator panel, wrap `store.Admin("publishing")` inside your application's authenticated operator route with CSRF protection; an empty scope on a privileged listener lists all configured sites.
 
+An adapter that renders its own screens asks the same handler for JSON (`Accept: application/json`). The state lists each site in scope with its active revision, the revision history, the sanitized rule events and, for the operator only, the live traffic and active temporary blocks the panel shows. A JSON change (`Content-Type: application/json`) carries the site ID, the expected revision and an action: `validate`, `apply` or `rollback` with a complete policy, or `unblock-temporary` with an `ip`. It answers with the new state, or with a plain-text error and 409, 422 or 503.
+
 ## Policy changes and recovery
 
 The operator panel includes a recommended Go-site profile. Select **Enable recommended protection** on a fresh site to enforce it. All signatures, the PressProut login and reset paths, rate thresholds and WordPress probe checks are supplied locally. No rule IDs or regular expressions are needed for initial setup.
