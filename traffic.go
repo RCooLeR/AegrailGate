@@ -24,6 +24,9 @@ type Hit struct {
 	Status    int       `json:"status"`
 	RuleID    int       `json:"rule_id,omitempty"`
 	RequestID string    `json:"request_id"`
+	Target    string    `json:"target,omitempty"`
+
+	matchedRules []int
 }
 
 type requestIDKey struct{}
@@ -135,6 +138,10 @@ func (s *Store) inspect(id string, site *siteState, active engine, policy Policy
 	out.Header().Set("X-Request-ID", requestID)
 	hit := Hit{SiteID: id, IP: peerIP(r.RemoteAddr), Method: trafficMethod(r.Method),
 		Route: trafficRoute(r, policy.Protection), Class: trafficClass(r), RequestID: requestID, Action: "allowed"}
+	capture := site.captureTargets.Load()
+	if capture {
+		hit.Target = liveRequestTarget(r.URL, policy.Protection)
+	}
 	// ReverseProxy aborts with http.ErrAbortHandler when a streamed response fails.
 	// Preserve net/http's handling and record only the status actually written.
 	defer func() {
@@ -147,6 +154,9 @@ func (s *Store) inspect(id string, site *siteState, active engine, policy Policy
 		s.recordHit(site, hit)
 	}()
 	emit := func(e Event) {
+		if capture {
+			hit.matchedRules = appendHistoryRule(hit.matchedRules, e.RuleID)
+		}
 		if hit.RuleID == 0 || (hit.Action == "detected" && e.Action != "detected") {
 			hit.RuleID, hit.Action = e.RuleID, e.Action
 		}
@@ -212,8 +222,13 @@ func (q *hitBuffer) expire(cutoff time.Time) time.Time {
 func (s *Store) recordHit(site *siteState, h Hit) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.recordHitLocked(site, h)
+}
+
+func (s *Store) recordHitLocked(site *siteState, h Hit) {
 	h.Time = time.Now().UTC()
 	site.hits.push(h)
+	markRequestHistory(site)
 	s.startExpiry(site)
 }
 

@@ -27,6 +27,7 @@ Copy `examples/gateway.json` to your configuration location. Outside Docker, set
 `127.0.0.1:8080`, `admin_listen` to `127.0.0.1:9090`, and `state_path` to a writable persistent
 file. Remove `admin_clients` to use its loopback default. Set `admin_origin` to the exact browser
 origin of the admin page, without a trailing slash.
+To show retained paths and query values in Live Traffic, give the relevant site a `request_history_dir` on private persistent storage. [Field visibility and retention](protection.md#private-request-history)
 Set `AEGRAIL_GATE_ADMIN_TOKEN_FILE` to a private readable file holding a newly generated random
 token of at least 32 characters. Never store this file in Git. Start with
 `aegrail-gate -config /path/to/config.json`. The Basic authentication username is `admin`; its

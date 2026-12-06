@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -27,9 +28,10 @@ type Config struct {
 
 // Site maps one public DNS hostname to a fixed upstream origin.
 type Site struct {
-	ID       string `json:"id"`
-	Host     string `json:"host"`
-	Upstream string `json:"upstream"`
+	ID                string `json:"id"`
+	Host              string `json:"host"`
+	Upstream          string `json:"upstream"`
+	RequestHistoryDir string `json:"request_history_dir,omitempty"`
 }
 
 // Load rejects unknown fields and trailing JSON values before validating addresses.
@@ -81,6 +83,9 @@ func (c Config) Validate() error {
 	}
 	hosts, ids := map[string]bool{}, map[string]bool{}
 	for _, s := range c.Sites {
+		if s.RequestHistoryDir != "" && !filepath.IsAbs(s.RequestHistoryDir) {
+			return errors.New("request_history_dir must be an absolute private directory")
+		}
 		if s.ID == "" || ids[s.ID] || s.Host == "" || s.Host != strings.ToLower(s.Host) || strings.ContainsAny(s.Host, "/:@ *\\\t\r\n") || hosts[s.Host] {
 			return errors.New("sites require unique IDs and lowercase DNS hostnames without ports")
 		}

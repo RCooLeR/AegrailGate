@@ -68,3 +68,19 @@ The protection JSON fields are `rate_enabled`, `requests_per_minute`, `not_found
 `window_minutes`, `lockout_minutes`, `brute_force`, `wordpress_probes`, `allow_ips`, `block_ips`,
 `login_paths`, `reset_paths` and `ignore_404`. Events use fixed rule IDs 1200001 through 1200007 and
 static labels; counters never retain request URLs, queries, header values or bodies.
+
+## Private request history
+
+Open the site's private **Live traffic** page. Each captured row shows the retained HTTP path and query. Expand the query fields to read decoded values, or search for a path or request ID. Rule IDs link to their catalog entries. Browsers omit URL fragments from HTTP requests. A rejection before Gate receives the target can leave that field empty.
+
+| Adapter | Enable recording for a site |
+| --- | --- |
+| Native Nginx | Start `aegrail-nginx serve` with `--request-history-dir /var/lib/aegrail-gate/request-history` on its private persistent volume. Keep operator authentication and the private admin listener enabled. |
+| Go gateway | Set `"request_history_dir": "/var/lib/aegrail-gate/request-history"` on that site's entry in the gateway JSON. Mount that directory on private persistent storage and restart the gateway. |
+| Embedded Go | After opening the store, call `store.EnableRequestHistory(siteID, privateDirectory)` and handle the returned error. Flush with `store.CloseRequestHistory()` during shutdown. The host application supplies operator authentication and authorization. |
+
+Use an absolute private directory owned by the Gate service account, outside web roots, access-log shippers and public shares. Use one writer per site and directory. On Windows, restrict the directory ACL to its owner and authorized operators. Treat backups as private traffic data with their own expiry. The private panel and its authenticated JSON response can show retained targets. Rule events, policy revisions and the native access log omit them. If storage fails, the panel reports it and request inspection continues.
+
+Gate records new requests even when the panel is closed. The per-site limit is 512 completed requests or 24 hours, whichever is reached first. Restarting restores saved rows and their retained rule IDs. Writes are batched, so an abrupt shutdown can lose the most recent batch. Rows are pruned while serving and expired records are excluded on restore. When retiring a site or disabling capture, stop its writer and remove its private history snapshot according to your retention policy. An offline volume needs its own expiry. The private history is separate from the policy rollback file.
+
+The default query fields are `topic`, `q`, `s`, `page`, `sort`, `lang` and `rest_route`. Other values display as `[redacted]`. The operator can add public fields under **Live traffic**. Changes affect future requests. Use fields intended for public input. Search text and ordinary path segments can still contain personal data. Gate also masks credential-like strings, opaque path components and sensitive authentication routes. Capture excludes request bodies, cookies and authorization headers.

@@ -182,7 +182,7 @@ func Admin(next http.Handler, token, origin string) (http.Handler, error) {
 }
 
 // Run binds both listeners before serving and shuts them down on cancellation.
-func Run(ctx context.Context, c Config, token string) error {
+func Run(ctx context.Context, c Config, token string) (result error) {
 	if len(c.AdminClients) == 0 {
 		c.AdminClients = []string{"127.0.0.0/8", "::1/128"}
 	}
@@ -201,7 +201,13 @@ func Run(ctx context.Context, c Config, token string) error {
 	if err != nil {
 		return err
 	}
+	defer func() { result = errors.Join(result, store.CloseRequestHistory()) }()
 	for _, site := range c.Sites {
+		if site.RequestHistoryDir != "" {
+			if err := store.EnableRequestHistory(site.ID, site.RequestHistoryDir); err != nil {
+				log.Printf("private request history unavailable for site %s: %v", site.ID, err)
+			}
+		}
 		store.SetDeployment(site.ID, gate.Deployment{
 			Adapter: "HTTP gateway", PublicHost: site.Host, Upstream: site.Upstream,
 			PublicListener: c.Listen, AdminListener: c.AdminListen, TrustedProxies: c.TrustedProxies,

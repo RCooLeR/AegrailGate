@@ -6,3 +6,4 @@
 /examples/admin-token.txt
 .env
 .env.*
+/.idea/

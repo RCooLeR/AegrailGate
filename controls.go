@@ -32,6 +32,7 @@ type Protection struct {
 	LoginPaths               []string `json:"login_paths"`
 	ResetPaths               []string `json:"reset_paths"`
 	Ignore404                []string `json:"ignore_404"`
+	HistoryQueryKeys         []string `json:"history_query_keys,omitempty"`
 }
 
 func effectiveProtection(p *Protection) Protection {
@@ -51,6 +52,14 @@ func effectiveProtection(p *Protection) Protection {
 }
 
 func (p Protection) validate() error {
+	if len(p.HistoryQueryKeys) > 16 {
+		return errors.New("request history accepts at most 16 additional public query fields")
+	}
+	for i, key := range p.HistoryQueryKeys {
+		if !validExtraHistoryKey(key) || slices.Contains(p.HistoryQueryKeys[:i], key) {
+			return errors.New("use unique lowercase public query field names; credential and built-in fields are reserved")
+		}
+	}
 	if p.RequestsPerMinute < 1 || p.RequestsPerMinute > 100000 ||
 		p.NotFoundPerMinute < 0 || p.NotFoundPerMinute > 10000 ||
 		p.CrawlerRequestsPerMinute < 0 || p.CrawlerRequestsPerMinute > 100000 || p.CrawlerNotFoundPerMinute < 0 || p.CrawlerNotFoundPerMinute > 10000 ||

@@ -12,10 +12,13 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const maxStateBytes = 32 << 20
+
+var errNativeActivation = errors.New("Nginx did not confirm policy activation")
 
 type policyFile struct {
 	SchemaVersion int                   `json:"schema_version"`
@@ -23,24 +26,48 @@ type policyFile struct {
 }
 
 type siteState struct {
-	history    []Revision // Immutable after publication.
-	engine     engine
-	guard      siteGuard
-	hits       hitBuffer
-	deployment Deployment
-	events     []Event
-	timer      *time.Timer
+	history        []Revision // Immutable after publication.
+	engine         engine
+	guard          siteGuard
+	hits           hitBuffer
+	nativeLabels   map[string]nativeLabel // Operator metadata for in-flight native requests.
+	captureTargets atomic.Bool
+	requestHistory *requestHistory
+	historyInitErr error
+	deployment     Deployment
+	events         []Event
+	timer          *time.Timer
 }
 
 // Store owns a state file for a single running process. Requests retain a snapshot
 // of the active engine while a new policy is compiled and written to disk.
 type Store struct {
-	path    string
-	demo    bool
-	compile func(Policy) (engine, error)
-	edits   sync.Mutex   // Serializes writers to the state file.
-	mu      sync.RWMutex // Protects publication and event buffers, never disk I/O.
-	sites   map[string]*siteState
+	path                string
+	demo                bool
+	compile             func(Policy) (engine, error)
+	edits               sync.Mutex // Serializes writers to the state file.
+	requestHistoryEdits sync.Mutex
+	mu                  sync.RWMutex // Protects publication and event buffers, never disk I/O.
+	sites               map[string]*siteState
+	native              NativeRuntime
+}
+
+// NativeRuntime activates and verifies a policy inside the serving Nginx worker.
+// Activate must restore the last confirmed generation or stop serving on error.
+type NativeRuntime interface {
+	Attach(*Store)
+	Validate(Policy) error
+	Activate(Revision) error
+	Stop()
+}
+
+// OpenNative owns one site's state and confirms the persisted revision before
+// exposing the operator panel. The caller keeps the native listener private.
+func OpenNative(statePath, site string, demo bool, runtime NativeRuntime) (*Store, error) {
+	if runtime == nil {
+		return nil, errors.New("native runtime is required")
+	}
+	return loadStore(statePath, []string{site}, nil, demo, runtime)
 }
 
 // Open loads the configured sites or initializes them all in detect-only mode.
@@ -55,15 +82,22 @@ func OpenDemo(statePath string, sites []string) (*Store, error) {
 }
 
 func openStore(statePath string, ids []string, compile func(Policy) (engine, error), demo bool) (*Store, error) {
+	return loadStore(statePath, ids, compile, demo, nil)
+}
+
+func loadStore(statePath string, ids []string, compile func(Policy) (engine, error), demo bool, native NativeRuntime) (*Store, error) {
 	if statePath == "" || len(ids) == 0 || len(ids) > maxSites {
 		return nil, errors.New("configure a policy file and 1 to 32 sites")
 	}
-	store := &Store{path: statePath, compile: compile, demo: demo, sites: make(map[string]*siteState, len(ids))}
+	store := &Store{path: statePath, compile: compile, demo: demo, native: native, sites: make(map[string]*siteState, len(ids))}
 	for _, id := range ids {
 		if !sitePattern.MatchString(id) || store.sites[id] != nil {
 			return nil, errors.New("invalid or duplicate configured site ID")
 		}
 		store.sites[id] = &siteState{}
+	}
+	if native != nil {
+		native.Attach(store)
 	}
 	file, err := os.Open(statePath)
 	initialize := errors.Is(err, os.ErrNotExist)
@@ -72,7 +106,8 @@ func openStore(statePath string, ids []string, compile func(Policy) (engine, err
 		document = policyFile{2, make(map[string][]Revision, len(ids))}
 		now := time.Now().UTC()
 		for _, site := range ids {
-			document.Sites[site] = []Revision{{1, now, "initialize", Policy{SchemaVersion: 2, Mode: "detect-only"}.normalized()}}
+			p := Policy{SchemaVersion: 2, Mode: "detect-only"}.normalized()
+			document.Sites[site] = []Revision{{1, now, "initialize", p}}
 		}
 	} else {
 		if err != nil {
@@ -99,7 +134,7 @@ func openStore(statePath string, ids []string, compile func(Policy) (engine, err
 				(rev.Operation != "initialize" && rev.Operation != "apply" && rev.Operation != "rollback" && rev.Operation != "upgrade") {
 				return nil, fmt.Errorf("invalid revision for %s", id)
 			}
-			if err := rev.Policy.validate(); err != nil {
+			if err := rev.Policy.Validate(); err != nil {
 				return nil, fmt.Errorf("invalid stored policy for %s: %w", id, err)
 			}
 			history[i].Policy = rev.Policy.normalized()
@@ -114,7 +149,13 @@ func openStore(statePath string, ids []string, compile func(Policy) (engine, err
 			history = appendRevision(history, Revision{last.Version + 1, time.Now().UTC(), "upgrade", p.normalized()})
 			document.Sites[id] = history
 		}
-		active, err := compile(history[len(history)-1].Policy)
+		latest := history[len(history)-1]
+		var active engine
+		if native != nil {
+			err = native.Activate(latest)
+		} else {
+			active, err = compile(latest.Policy)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("cannot activate stored policy for %s: %w", id, err)
 		}
@@ -123,6 +164,9 @@ func openStore(statePath string, ids []string, compile func(Policy) (engine, err
 	if initialize || upgrade {
 		document.SchemaVersion = 2
 		if err := store.persist(document); err != nil {
+			if native != nil {
+				native.Stop()
+			}
 			return nil, err
 		}
 	}
@@ -175,7 +219,7 @@ func (s *Store) Middleware(siteID string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.RLock()
 		site := s.sites[siteID]
-		if site == nil || next == nil {
+		if site == nil || next == nil || site.engine == nil {
 			s.mu.RUnlock()
 			http.Error(w, "Site unavailable", http.StatusServiceUnavailable)
 			return
@@ -210,13 +254,21 @@ func (s *Store) change(siteID string, expected int64, action string, policy Poli
 	default:
 		return errors.New("unknown policy action")
 	}
-	if err := policy.validate(); err != nil {
+	if err := policy.Validate(); err != nil {
 		return err
 	}
 	policy = policy.normalized()
-	active, err := s.compile(policy)
-	if err != nil {
-		return errors.New("policy failed firewall validation; check rule IDs and exceptions")
+	var active engine
+	if s.native != nil {
+		if err := s.native.Validate(policy); err != nil {
+			return err
+		}
+	} else {
+		var err error
+		active, err = s.compile(policy)
+		if err != nil {
+			return errors.New("policy failed firewall validation; check rule IDs and exceptions")
+		}
 	}
 	if action == "validate" {
 		return nil
@@ -228,7 +280,17 @@ func (s *Store) change(siteID string, expected int64, action string, policy Poli
 		doc.Sites[id] = item.history
 	}
 	doc.Sites[siteID] = next
+	if s.native != nil {
+		if err := s.native.Activate(revision); err != nil {
+			return fmt.Errorf("%w: %v", errNativeActivation, err)
+		}
+	}
 	if err := s.persist(doc); err != nil {
+		if s.native != nil {
+			if restoreErr := s.native.Activate(last); restoreErr != nil {
+				s.native.Stop()
+			}
+		}
 		return err
 	}
 	s.mu.Lock()
@@ -247,6 +309,10 @@ func appendRevision(history []Revision, rev Revision) []Revision {
 func (s *Store) record(id string, event Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.recordLocked(id, event)
+}
+
+func (s *Store) recordLocked(id string, event Event) {
 	event.Time, event.SiteID = time.Now().UTC(), id
 	site := s.sites[id]
 	if len(site.events) == maxEvents {
@@ -270,11 +336,22 @@ func (s *Store) expire(site *siteState) {
 	now := time.Now()
 	first := sort.Search(len(site.events), func(i int) bool { return site.events[i].Time.Add(eventTTL).After(now) })
 	site.events = slices.Delete(site.events, 0, first)
+	previousSize := site.hits.size
 	next := site.hits.expire(now.Add(-eventTTL))
+	if previousSize != site.hits.size {
+		markRequestHistory(site)
+	}
 	if len(site.events) != 0 && (next.IsZero() || site.events[0].Time.Before(next)) {
 		next = site.events[0].Time
 	}
 	deadline := site.guard.prune()
+	for id, label := range site.nativeLabels {
+		if !label.expires.After(now) {
+			delete(site.nativeLabels, id)
+		} else if deadline.IsZero() || label.expires.Before(deadline) {
+			deadline = label.expires
+		}
+	}
 	if !next.IsZero() && (deadline.IsZero() || next.Add(eventTTL).Before(deadline)) {
 		deadline = next.Add(eventTTL)
 	}

@@ -65,7 +65,8 @@ var (
 	errStorage   = errors.New("could not save policy")
 )
 
-func (p Policy) validate() error {
+// Validate checks the portable policy fields and the syntax of exact exceptions.
+func (p Policy) Validate() error {
 	if p.SchemaVersion != 1 && p.SchemaVersion != 2 {
 		return errors.New("unsupported policy schema version")
 	}

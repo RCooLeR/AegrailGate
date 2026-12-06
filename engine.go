@@ -242,8 +242,11 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 	next.ServeHTTP(w, r)
 }
 
-// Exclusions apply only to existing inbound scoring detections in the pinned bundle.
-// Flow control and threshold evaluation can never be excluded.
+// RuleIsExcludable reports whether an ID is an inbound scoring detector in the pinned bundle.
+func RuleIsExcludable(id int) bool {
+	return installedEligibleIDs()[id]
+}
+
 func eligibleRuleIDs() map[int]bool {
 	result := map[int]bool{}
 	for id := range installedEligibleIDs() {

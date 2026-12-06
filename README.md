@@ -1,6 +1,6 @@
 # Aegrail Gate
 
-A local, self-hosted inbound web application firewall for Go applications and HTTP reverse proxies. Every site starts in **detect-only**. The embedded PressProut adapter and the standalone gateway run the same Coraza v3.8.1 engine, OWASP CRS v4.31.0 rules, policy store and operator panel. The rules ship in the binary. Running the service requires no account, subscription or external rule service.
+A local, self-hosted inbound web application firewall for Go applications and HTTP reverse proxies. Every site starts in **detect-only**. The embedded PressProut adapter, standalone gateway and dedicated native Nginx image use Coraza v3.8.1, OWASP CRS v4.31.0, and the same policy format and operator panel. The rules ship with each build. Running the service requires no external account, subscription or rule service.
 
 ## Try the local demo
 
@@ -45,7 +45,11 @@ The example explicitly enables one harmless marker rule. Make this request in de
 curl.exe -i --noproxy "*" --resolve demo.test:8088:127.0.0.1 -H "X-AegrailGate-Demo: marker" http://demo.test:8088/
 ```
 
-Stop the tunnel with Ctrl+C. To stop the Compose project, use the same project and file with `stop`. Keep the volume for the next start. The example forwards to the mock only. For each real integration, choose either the embedded adapter or the gateway and give its process a dedicated policy file. [Gateway configuration, network diagram and failure behavior](docs/gateway.md)
+Stop the tunnel with Ctrl+C. To stop the Compose project, use the same project and file with `stop`. Keep the volume for the next start. The example forwards to the mock only. Give each deployment a dedicated policy file. [Gateway configuration, network diagram and failure behavior](docs/gateway.md)
+
+**Native Nginx.** A dedicated Linux image runs Coraza inside the Nginx worker. The worker forwards permitted requests directly to the backend, and Gate manages the private panel, traffic controls and verified policy reloads. The local Compose demo runs separately on loopback port 8089. [Native Nginx build, demo and private panel](docs/nginx-native.md)
+
+**DevHelper.** A separate workstation profile runs the DevHelper UI through Gate on loopback port 8787 and opens a passwordless management panel on IPv6 loopback port 9093. It includes harmless detection and blocking exercises. [DevHelper setup and rollback](examples/devhelper/README.md)
 
 ## Embed in another Go service
 
@@ -72,7 +76,7 @@ The operator panel includes a recommended Go-site profile. Select **Enable recom
 | IP access and exceptions | Block an IP or CIDR, allow a trusted client past rate and login throttles, or exclude one detector on an exact method and path. A manual block takes precedence. Allowlisted clients still undergo body checks, CRS inspection and enabled platform checks. |
 | Rate limiting | Set per-IP request and 404 limits, stricter limits for self-identified crawlers, and exact 404 exemptions. A crawler claim never grants a higher allowance. |
 | Brute force protection | Configure failed login and recovery attempt thresholds, counting window, lockout duration and the exact POST endpoints. Failed logins count application responses of 401 or 403. |
-| Live traffic | Automatically refresh site hits, including clean requests, application 404s, detections and blocks. Filter the activity and block a client from an observed hit. Temporary locks can be cleared. |
+| Live traffic | Shows completed requests and matched rule IDs. With private request history enabled, each row also shows the retained HTTP path and query. Expand its query fields to read decoded values, or filter for a request ID or path. |
 | Rule events | Open a flagged request ID from Live traffic to see its matching rules. Select a rule ID to read its entry in the catalog. |
 | History | Review accepted revisions and restore the previous policy. |
 
@@ -88,9 +92,9 @@ The v2 policy adds sensitivity, per-rule switches and traffic controls. The admi
 {"schema_version":2,"mode":"detect-only","paranoia_level":1,"exceptions":[]}
 ```
 
-Use a single writer per file and keep it outside the public document root. The file stores up to 16 accepted revisions per site for up to 32 configured sites. The configured site-ID set must match an existing file. Back up the file before changing the deployment's site set. Events stay in memory for at most 24 hours, capped at 256 per site, and disappear on restart. They contain only UTC time, site ID, coarse route label, numeric rule ID, action and generated request ID. Gate does not log raw URLs, query values, matched text, cookies, credentials or bodies. Applications and proxies that supply their own access logs control their own retention.
+Use a single writer per file and keep it outside the public document root. The file stores up to 16 accepted revisions per site for up to 32 configured sites. The configured site-ID set must match an existing file. Back up the file before changing the deployment's site set. Events stay in memory for at most 24 hours, capped at 256 per site, and disappear on restart. They contain only UTC time, site ID, coarse route label, numeric rule ID, action and generated request ID. Rule events exclude raw targets, query values, matched text, headers and bodies. Applications and proxies that supply their own access logs control their own retention.
 
-Live traffic is a separate, private, in-memory view of up to 512 completed requests per site for 24 hours. It includes the normalized client IP, method, coarse route label, crawler classification, response status and Gate decision. It never records user-agent strings or performs an external IP lookup. Unrecognized paths use a generic label to avoid disclosing names, tokens or identifiers in path segments. Temporary counters and lockouts use at most 4096 client entries per site and expire locally. A restart clears traffic, counters and temporary locks. Manual IP entries and policy revisions persist. Unknown hosts rejected by the gateway dispatcher have no configured site to which a hit can be attributed.
+Live Traffic shows up to 512 completed requests per site for up to 24 hours. By default these rows are held in memory with a coarse route label, client IP, method, classification, status and decision. A site can opt into private, durable request history to display its redacted path and selected query values in the same table. DevHelper enables this in its local Compose profile. The recorded target is relative to the site. Temporary counters and lockouts use at most 4096 client entries per site and reset on restart. Manual IP entries and policy revisions persist. Unknown hosts rejected before site selection have no site history. [Enable and inspect private request history](docs/protection.md#private-request-history)
 
 ## What the tests exercise
 
@@ -113,4 +117,4 @@ The Go preset recognizes requests for WordPress login, admin, REST, XML-RPC and 
 
 ## Further integrations
 
-An optional Aegrail or Herald adapter could read the sanitized event model and deduplicate by site, request ID, rule ID and action. The MVP has no outbound event delivery or Aegrail Hub dependency. A PHP staging pilot can reuse the gateway with a separately configured site and upstream. A native Nginx connector has its own compatibility and revision-acknowledgement requirements. [Native adapter decision](docs/adr-nginx.md)
+An optional Aegrail or Herald adapter could read the sanitized event model and deduplicate by site, request ID, rule ID and action. The MVP has no outbound event delivery or Aegrail Hub dependency. A PHP staging pilot can reuse the gateway with a separately configured site and upstream. The dedicated native Nginx build has its own compatibility and revision-acknowledgement requirements. [Native adapter decision](docs/adr-nginx.md)

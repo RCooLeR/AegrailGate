@@ -1,0 +1,31 @@
+name: aegrail-devhelper
+services:
+  gate:
+    image: aegrail-gate-nginx:devhelper-local
+    build:
+      context: ../..
+      dockerfile: native/nginx/Dockerfile
+    command: ["/usr/local/bin/aegrail-nginx", "serve", "--site", "development", "--local-admin", "--admin-origin", "http://[::1]:9093", "--request-history-dir", "/var/lib/aegrail-gate/request-history"]
+    ports:
+      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:8091:8080"
+    volumes:
+      - state:/var/lib/aegrail-gate
+      - ./site.conf:/etc/nginx/protected-site.conf:ro
+      - ./proxy-site.conf:/etc/nginx/devhelper-proxy.conf:ro
+      - ./fixtures.conf:/etc/nginx/devhelper-fixtures.conf:ro
+      - type: bind
+        source: ${DEVHELPER_GATE_HOSTS:?Set DEVHELPER_GATE_HOSTS to the generated host include}
+        target: /etc/nginx/devhelper-hosts.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+volumes:
+  state: {}

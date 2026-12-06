@@ -1,0 +1,17 @@
+The native Nginx image includes these additional components.
+
+Nginx 1.30.8, under the BSD 2-Clause License.
+https://nginx.org/download/nginx-1.30.8.tar.gz
+
+OWASP Coraza Nginx Connector, at commit cadfea4debffbdf8f452d81edd094069d8ff3f3f,
+under the Apache License 2.0.
+Copyright 2022–2026 OWASP Coraza contributors.
+https://github.com/corazawaf/coraza-nginx/tree/cadfea4debffbdf8f452d81edd094069d8ff3f3f
+
+OWASP libcoraza 1.8.1, at commit 2373441ac3535b2eb64d085c31bf4ca794655a87,
+under the Apache License 2.0.
+Copyright 2022–2026 OWASP Coraza contributors.
+https://github.com/corazawaf/libcoraza/tree/2373441ac3535b2eb64d085c31bf4ca794655a87
+
+The native image carries the upstream licenses and attribution files from
+the verified archives. The Coraza engine within libcoraza is v3.8.1.

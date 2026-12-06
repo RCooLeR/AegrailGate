@@ -108,7 +108,7 @@ var installedCatalog = sync.OnceValue(func() []RuleInfo {
 	return result
 })
 
-func ruleCatalog(p Policy, demo bool) []RuleInfo {
+func ruleCatalog(p Policy, demo, native bool) []RuleInfo {
 	result := append([]RuleInfo(nil), installedCatalog()...)
 	disabled := map[int]bool{}
 	for _, id := range p.DisabledRules {
@@ -120,11 +120,16 @@ func ruleCatalog(p Policy, demo bool) []RuleInfo {
 	}
 	for i := range result {
 		r := &result[i]
+		if native && r.ID >= 905100 && r.ID <= 905110 {
+			r.Status = "not-inspected"
+			r.Toggleable = false
+			continue
+		}
 		if r.Status == "enabled" {
-			if p.Mode == "detect-only" {
+			if p.Mode == "detect-only" || (native && r.Level > level) {
 				r.Status = "detect-only"
 			}
-			if r.Level > level {
+			if !native && r.Level > level {
 				r.Status = "paranoia-inactive"
 			}
 			if r.Toggleable && disabled[r.ID] {
@@ -133,12 +138,25 @@ func ruleCatalog(p Policy, demo bool) []RuleInfo {
 		}
 	}
 	result = append(result, RuleInfo{ID: 1100000, Category: "Configuration", Description: "Site inbound blocking and detection paranoia levels", Status: "internal", Source: "AegrailGate"})
-	scopes := map[string]bool{}
-	for _, ex := range p.Exceptions {
-		scopes[ex.Method+" "+ex.Route] = true
+	exceptionCount := len(p.Exceptions)
+	if !native {
+		scopes := map[string]bool{}
+		for _, ex := range p.Exceptions {
+			scopes[ex.Method+" "+ex.Route] = true
+		}
+		exceptionCount = len(scopes)
 	}
-	for i := 1; i <= len(scopes); i++ {
+	for i := 1; i <= exceptionCount; i++ {
 		result = append(result, RuleInfo{ID: 1100000 + i, Category: "Exceptions", Description: "Exact path and method detector exception", Status: "internal", Source: "AegrailGate"})
+	}
+	if native {
+		result = append(result,
+			RuleInfo{ID: 1100010, Category: "Native request guards", Description: "Reject CONNECT requests", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1100011, Category: "Native request guards", Description: "Reject encoded bodies, upgrades and trailer declarations", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1100012, Category: "Native traffic controls", Description: "Check admission with the local traffic guard", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1100013, Category: "Native traffic controls", Description: "Reject requests when the local traffic guard is unavailable", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1100014, Category: "Native traffic controls", Description: "Report the trusted backend status to the local traffic guard", Status: "internal", Source: "AegrailGate"},
+		)
 	}
 	if demo {
 		status := "enabled"

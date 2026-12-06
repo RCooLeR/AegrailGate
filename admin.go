@@ -22,10 +22,11 @@ import (
 var adminHTML string
 
 var panel = template.Must(template.New("admin").Funcs(template.FuncMap{
-	"utc":     func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") },
-	"methods": func() []string { return []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"} },
-	"join":    func(values []string) string { return strings.Join(values, "\n") },
-	"link":    func(site, tab string) string { return adminURL(site, tab, nil) },
+	"utc":         func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") },
+	"methods":     func() []string { return []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"} },
+	"join":        func(values []string) string { return strings.Join(values, "\n") },
+	"link":        func(site, tab string) string { return adminURL(site, tab, nil) },
+	"queryFields": trafficQueryFields,
 }).Parse(adminHTML))
 
 type siteView struct {
@@ -84,6 +85,33 @@ var adminTabs = []adminTab{{"overview", "Overview"}, {"rules", "Rules"}, {"acces
 
 type adminSetting struct{ Name, Value string }
 
+type trafficRow struct {
+	Hit
+	RuleIDs []int
+}
+
+type trafficQueryField struct {
+	Name, Value string
+	HasValue    bool
+}
+
+func trafficQueryFields(target string) []trafficQueryField {
+	_, query, _ := strings.Cut(target, "?")
+	var fields []trafficQueryField
+	for raw := range strings.SplitSeq(query, "&") {
+		if raw == "" {
+			continue
+		}
+		name, value, hasValue := strings.Cut(raw, "=")
+		name, nameErr := url.QueryUnescape(name)
+		value, valueErr := url.QueryUnescape(value)
+		if nameErr == nil && valueErr == nil {
+			fields = append(fields, trafficQueryField{Name: name, Value: value, HasValue: hasValue})
+		}
+	}
+	return fields
+}
+
 type panelView struct {
 	adminView
 	Current                                                                      siteView
@@ -95,17 +123,20 @@ type panelView struct {
 	Categories, Statuses                                                         []string
 	Query, Category, Status                                                      string
 	EventRequestID                                                               string
+	EventTrafficURL                                                              string
 	PreviousURL, NextURL                                                         string
 	RuleCount, RuleStart, RuleEnd, EnabledCount, DisabledCount                   int
-	Traffic                                                                      []Hit
+	Traffic                                                                      []trafficRow
 	TrafficQuery, TrafficAction, TrafficMethod, TrafficClass, TrafficHTTPStatus  string
 	TrafficTotal, BlockedCount                                                   int
+	TrafficCapture, TrafficHistoryError                                          bool
 	Blocks                                                                       []TemporaryBlock
 	AutoRefresh                                                                  bool
 	PauseURL, ResumeURL                                                          string
 	BodyLimit, ExceptionLimit, EventLimit, HistoryLimit, TrafficLimit, PeerLimit int
 	Deployment                                                                   Deployment
 	Versions                                                                     []adminSetting
+	Native                                                                       bool
 }
 
 // Admin serves the shared control panel. Adapters must authenticate, authorize
@@ -174,7 +205,7 @@ func (s *Store) Admin(scope string) http.Handler {
 				switch {
 				case errors.Is(err, errConflict):
 					status = 409
-				case errors.Is(err, errStorage):
+				case errors.Is(err, errStorage), errors.Is(err, errNativeActivation):
 					status = 503
 				case errors.Is(err, errSite):
 					status = 404
@@ -258,8 +289,9 @@ func adminURL(site, tab string, query url.Values) string {
 
 func (s *Store) makePanel(v adminView, current siteView, draft Policy, r *http.Request) panelView {
 	q := r.URL.Query()
-	data := panelView{adminView: v, Current: current, Draft: draft, Protection: effectiveProtection(draft.Protection), Tab: adminTabID(q.Get("tab")), Tabs: adminTabs, Query: q.Get("q"), Category: q.Get("category"), Status: q.Get("status"), BodyLimit: maxRequestBody, ExceptionLimit: maxExceptions, EventLimit: maxEvents, HistoryLimit: maxHistory, TrafficLimit: maxHits, PeerLimit: maxGuardPeers, Deployment: s.deployment(current.ID), Versions: adminVersions()}
-	allRules := ruleCatalog(current.Active.Policy, s.demo)
+	native := s.native != nil
+	data := panelView{adminView: v, Current: current, Draft: draft, Protection: effectiveProtection(draft.Protection), Tab: adminTabID(q.Get("tab")), Tabs: adminTabs, Query: q.Get("q"), Category: q.Get("category"), Status: q.Get("status"), BodyLimit: maxRequestBody, ExceptionLimit: maxExceptions, EventLimit: maxEvents, HistoryLimit: maxHistory, TrafficLimit: maxHits, PeerLimit: maxGuardPeers, Deployment: s.deployment(current.ID), Versions: adminVersions(native), Native: native}
+	allRules := ruleCatalog(current.Active.Policy, s.demo, native)
 	data.EventRequestID = q.Get("request_id")
 	categories, statuses := map[string]bool{}, map[string]bool{}
 	for _, rule := range allRules {
@@ -314,11 +346,21 @@ func (s *Store) makePanel(v adminView, current siteView, draft Policy, r *http.R
 	hits := s.traffic(current.ID)
 	data.TrafficTotal = len(hits)
 	data.TrafficQuery, data.TrafficAction, data.TrafficMethod, data.TrafficClass, data.TrafficHTTPStatus = q.Get("ip"), q.Get("action_filter"), q.Get("method_filter"), q.Get("class_filter"), q.Get("status_filter")
+	needle := strings.ToLower(data.TrafficQuery)
+	rulesByRequest := make(map[string][]int)
+	for _, event := range current.Events {
+		if event.RequestID != "" && event.RuleID > 0 {
+			rulesByRequest[event.RequestID] = append(rulesByRequest[event.RequestID], event.RuleID)
+		}
+	}
 	for _, hit := range hits {
+		if data.Tab == "events" && data.EventRequestID != "" && hit.RequestID == data.EventRequestID {
+			data.EventTrafficURL = adminURL(current.ID, "traffic", url.Values{"ip": {hit.RequestID}, "live": {"0"}})
+		}
 		if hit.Action == "blocked" || hit.Action == "rejected" {
 			data.BlockedCount++
 		}
-		if data.TrafficQuery != "" && !strings.Contains(strings.ToLower(hit.IP+" "+hit.Route+" "+hit.RequestID), strings.ToLower(data.TrafficQuery)) {
+		if needle != "" && !strings.Contains(strings.ToLower(hit.IP+" "+hit.Route+" "+hit.RequestID+" "+hit.Target), needle) {
 			continue
 		}
 		if data.TrafficAction != "" && hit.Action != data.TrafficAction || data.TrafficMethod != "" && hit.Method != data.TrafficMethod {
@@ -330,9 +372,18 @@ func (s *Store) makePanel(v adminView, current siteView, draft Policy, r *http.R
 		if data.TrafficClass != "" && hit.Class != data.TrafficClass {
 			continue
 		}
-		data.Traffic = append(data.Traffic, hit)
+		ids := slices.Concat(hit.matchedRules, rulesByRequest[hit.RequestID])
+		if hit.RuleID > 0 {
+			ids = append(ids, hit.RuleID)
+		}
+		slices.Sort(ids)
+		data.Traffic = append(data.Traffic, trafficRow{Hit: hit, RuleIDs: slices.Compact(ids)})
 	}
 	data.Blocks = s.blocks(current.ID)
+	if data.Tab == "traffic" {
+		data.TrafficCapture = s.sites[current.ID].captureTargets.Load()
+		data.TrafficHistoryError = s.RequestHistoryError(current.ID) != nil
+	}
 	data.AutoRefresh = data.Tab == "traffic" && q.Get("live") != "0" && r.Method == http.MethodGet
 	liveQuery := q.Clone()
 	liveQuery.Set("live", "0")
@@ -399,7 +450,7 @@ func (s *Store) mergeAdminForm(active Policy, f url.Values) (Policy, string, err
 			return fail(err)
 		}
 		eligible := false
-		for _, rule := range ruleCatalog(p, s.demo) {
+		for _, rule := range ruleCatalog(p, s.demo, s.native != nil) {
 			if rule.ID == id && rule.Toggleable {
 				eligible = true
 				break
@@ -489,6 +540,12 @@ func (s *Store) mergeAdminForm(active Policy, f url.Values) (Policy, string, err
 		protection.LoginPaths = formLines(f.Get("login_paths"))
 		protection.ResetPaths = formLines(f.Get("reset_paths"))
 		p.Protection = &protection
+	case "traffic-history":
+		if action != "apply" && action != "validate" {
+			return fail(errors.New("unknown request history action"))
+		}
+		protection.HistoryQueryKeys = formLines(f.Get("history_query_keys"))
+		p.Protection = &protection
 	case "history":
 		if action != "rollback" {
 			return fail(errors.New("unknown history action"))
@@ -509,6 +566,7 @@ func cloneAdminPolicy(p Policy) Policy {
 		v.LoginPaths = slices.Clone(v.LoginPaths)
 		v.ResetPaths = slices.Clone(v.ResetPaths)
 		v.Ignore404 = slices.Clone(v.Ignore404)
+		v.HistoryQueryKeys = slices.Clone(v.HistoryQueryKeys)
 		p.Protection = &v
 	}
 	return p
@@ -559,8 +617,12 @@ func readChange(r *http.Request) (changeRequest, bool, error) {
 	return change, false, err
 }
 
-func adminVersions() []adminSetting {
-	values := []adminSetting{{"Go runtime", runtime.Version()}}
+func adminVersions(native bool) []adminSetting {
+	runtimeName := "Go runtime"
+	if native {
+		runtimeName = "Helper Go runtime"
+	}
+	values := []adminSetting{{runtimeName, runtime.Version()}}
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, dependency := range info.Deps {
 			switch dependency.Path {

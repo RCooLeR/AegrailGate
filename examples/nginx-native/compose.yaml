@@ -1,0 +1,60 @@
+services:
+  aegrail-gate:
+    image: aegrail-gate-nginx:local
+    build:
+      context: ../..
+      dockerfile: native/nginx/Dockerfile
+    command: ["/usr/local/bin/aegrail-nginx", "serve", "-demo-marker", "-admin-origin", "http://[::1]:9092"]
+    environment:
+      AEGRAIL_GATE_ADMIN_TOKEN_FILE: /run/secrets/admin-token
+    secrets: [admin-token]
+    ports:
+      - "127.0.0.1:8089:8080"
+    volumes:
+      - type: bind
+        source: ../../native/nginx/demo-site.conf
+        target: /etc/nginx/protected-site.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - native-state:/var/lib/aegrail-gate
+    networks:
+      front: {}
+      backend:
+        ipv4_address: 10.248.30.2
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+
+  mock:
+    build: ./mock
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 32
+    networks:
+      backend:
+        ipv4_address: 10.248.30.3
+
+secrets:
+  admin-token:
+    file: ${AEGRAIL_GATE_ADMIN_TOKEN_FILE:-../admin-token.txt}
+volumes:
+  native-state: {}
+networks:
+  front: {}
+  backend:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.248.30.0/24
+
+
+
+
+

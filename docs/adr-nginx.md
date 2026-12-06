@@ -1,13 +1,23 @@
-# ADR 001 · Defer the native Nginx adapter
+# ADR 001 · Use a dedicated native Nginx adapter
 
-**Decision.** Ship the Go middleware and fixed-route HTTP gateway. Revisit a native adapter after a staging measurement identifies a concrete requirement, such as an installation that cannot insert an HTTP hop or a measured latency budget the gateway cannot meet. Keep PHP applications including Yii2, Laravel and Mautic for a separate gateway staging pilot.
+**Decision.** Support a dedicated Linux Nginx build with the OWASP Coraza Nginx connector and libcoraza at a pinned version. The connector checks traffic inside the Nginx worker, which proxies permitted requests directly to the configured backend. Keep the embedded Go middleware and standalone HTTP gateway available. Nginx Proxy Manager continues to use the gateway topology.
 
 ## Adapter contract
 
-The panel owns the site ID, portable policy schema, revision, validation request and rollback. An eventual agent must translate only the supported fields to a locally staged configuration for libmodsecurity v3. Pin the CRS archive and verify its signature and checksum at build or operator update time. Record its digest, the exact Nginx build/options, connector commit, libmodsecurity release and generated configuration digest together. A binary built for another Nginx version requires a separate compatibility check. [ModSecurity-nginx build and configuration](https://github.com/owasp-modsecurity/ModSecurity-nginx) · [CRS release verification](https://github.com/coreruleset/coreruleset/security)
+Gate owns the site ID, portable policy, revision history and rollback. The native helper renders trusted SecLang from that policy and the same pinned Coraza configuration and OWASP CRS bundle used by the Go adapter. The native worker evaluates inbound rules through detection PL4. A policy's blocking paranoia level determines which matches contribute to enforcement. The helper supplies IP and traffic-control decisions over local IPC using the shared Gate counters. Backend response feedback is limited to the supported fixed-upstream topology.
 
-Stage the versioned files outside the active include path. Use the local `modsecurity_rules_file` directive and test the complete candidate Nginx configuration with its exact production modules. Retain the last working include. Following an authorized reload, probe a private location using a harmless revision-specific marker, verify the responding worker generation and wait for old workers to drain. Only then may the agent acknowledge the applied revision and digests. On configuration, reload or probe failure, report the last confirmed revision, restore its include and verify it again. A file checksum or successful syntax check alone cannot establish that workers serve the revision.
+The build pins Nginx and its connector as a pair, checks source archive digests, records the native dependency versions, and ships their licenses. A module carried over to another Nginx binary requires separate ABI and behavior verification. [Image build](../native/nginx/Dockerfile) · [Native notices](../licenses/NATIVE-NGINX-NOTICE)
 
-## Compatibility gate
+## Revision acknowledgement
 
-Exercise the same benign fixtures on both engines for body processors, URI normalization, exclusions, scoring, action semantics, body limits and event redaction. Keep a versioned capability matrix for the tested tuples. Reject a policy feature that lacks equivalent semantics. Differences in SecLang support, regular-expression engines and connector buffering can change outcomes even with identical CRS files. Support for this adapter would require a disposable Nginx image and explicit operator demand. [Coraza compatibility overview](https://www.coraza.io/docs/tutorials/introduction/)
+The helper stages versioned rules and records their SHA-256 digest before checking the candidate with the same Nginx binary and modules. It reloads Nginx, proves that the candidate's private Coraza marker is active, and confirms that the old worker has drained. A successful syntax check alone cannot confirm activation. If activation fails, the helper restores and checks the previous generation. Serving stops if recovery cannot be confirmed.
+
+## Compatibility
+
+Compatibility is scoped to the dedicated one-worker Linux profile and its matching connector. The local fixture exercises clean traffic, detect-only and enforce, rollback, exact forwarded bytes, body size, protected-host isolation and log redaction. Go tests exercise the generated rules and guard feedback using harmless fixtures. Other installed Nginx builds and response rewriting or caching topologies require their own compatibility checks. [Native demo and deployment contract](nginx-native.md)
+
+## Future ModSecurity adapter
+
+Upstream describes the Coraza Nginx connector as experimental. This local integration keeps the existing Coraza engine and shares its rule behavior and Gate-specific operators. A site that specifically requires libmodsecurity v3 would need a separate adapter. Pin the Nginx build options, ModSecurity-nginx connector commit, libmodsecurity release and CRS digest together. Load the staged rules with `modsecurity_rules_file` and use the same private worker confirmation and rollback contract. [Coraza Nginx connector](https://github.com/corazawaf/coraza-nginx) · [ModSecurity-nginx connector](https://github.com/owasp-modsecurity/ModSecurity-nginx)
+
+Before offering that adapter, compare request buffering, URI normalization, body parsers, exclusions, anomaly scoring, traffic controls and sanitized events on both engines using the same benign fixtures. A shared policy version may be acknowledged only for settings the serving engine supports. Yii2, Laravel and Mautic remain candidates for a separate gateway staging pilot.

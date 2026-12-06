@@ -43,7 +43,12 @@
         "wordpress_probes": {"type":"boolean"},
         "allow_ips": {"$ref":"#/$defs/networks"}, "block_ips": {"$ref":"#/$defs/networks"},
         "login_paths": {"$ref":"#/$defs/paths"}, "reset_paths": {"$ref":"#/$defs/paths"},
-        "ignore_404": {"$ref":"#/$defs/paths"}
+        "ignore_404": {"$ref":"#/$defs/paths"},
+        "history_query_keys": {
+          "type":["array","null"],"maxItems":16,"uniqueItems":true,
+          "items":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,31}$"},
+          "description":"Additional public query fields for the opt-in private request history. Credential names and built-in fields are reserved."
+        }
       }
     }
   },

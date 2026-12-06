@@ -14,7 +14,7 @@ import (
 )
 
 func TestCatalogCoversInstalledBundle(t *testing.T) {
-	rows := ruleCatalog(Policy{Mode: "enforce"}, false)
+	rows := ruleCatalog(Policy{Mode: "enforce"}, false, false)
 	got := map[int]RuleInfo{}
 	for _, row := range rows {
 		if _, exists := got[row.ID]; exists {
@@ -83,6 +83,40 @@ func TestCatalogCoversInstalledBundle(t *testing.T) {
 	t.Logf("verified %d pinned bundled rule IDs, %d total rows", len(want), len(rows))
 }
 
+func TestNativeCatalogMatchesWorkerRules(t *testing.T) {
+	policy := Policy{
+		Mode: "enforce", ParanoiaLevel: 1, DisabledRules: []int{920273},
+		Exceptions: []Exception{
+			{RuleID: 920274, Route: "/fixture", Method: http.MethodGet},
+			{RuleID: 920273, Route: "/fixture", Method: http.MethodGet},
+		},
+	}
+	catalog := map[int]RuleInfo{}
+	for _, row := range ruleCatalog(policy, false, true) {
+		catalog[row.ID] = row
+		if strings.Contains(row.Source, "/RESPONSE-") && row.Status != "not-inspected" {
+			t.Errorf("response rule %d has status %q", row.ID, row.Status)
+		}
+	}
+	for id, want := range map[int]string{
+		941100: "enabled", 920274: "detect-only", 920273: "disabled",
+		905100: "not-inspected", 905110: "not-inspected",
+		1100001: "internal", 1100002: "internal",
+		1100010: "internal", 1100011: "internal", 1100012: "internal",
+		1100013: "internal", 1100014: "internal",
+	} {
+		if got := catalog[id].Status; got != want {
+			t.Errorf("rule %d has status %q, want %q", id, got, want)
+		}
+		if (want == "internal" || want == "not-inspected") && catalog[id].Toggleable {
+			t.Errorf("rule %d is toggleable", id)
+		}
+	}
+	if _, extra := catalog[1100003]; extra {
+		t.Error("catalog lists an extra exception rule")
+	}
+}
+
 func TestDetectorDisableAndSensitivity(t *testing.T) {
 	for _, pl := range []int{1, 4} {
 		for _, disabled := range []bool{false, true} {
@@ -126,12 +160,12 @@ func TestDetectorDisableAndSensitivity(t *testing.T) {
 }
 
 func TestCatalogAndEligibilityCopiesAreSiteScoped(t *testing.T) {
-	first := ruleCatalog(Policy{Mode: "detect-only", ParanoiaLevel: 4, DisabledRules: []int{942100}}, true)
+	first := ruleCatalog(Policy{Mode: "detect-only", ParanoiaLevel: 4, DisabledRules: []int{942100}}, true, false)
 	first[0].Description = "changed"
 	eligible := eligibleRuleIDs()
 	delete(eligible, 942100)
 	eligible[DemoRuleID] = true
-	second := ruleCatalog(Policy{Mode: "enforce"}, false)
+	second := ruleCatalog(Policy{Mode: "enforce"}, false, false)
 	for _, row := range second {
 		if row.ID == 942100 && row.Status != "enabled" {
 			t.Fatal("disabled state leaked across sites")

@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -38,15 +40,56 @@ func TestLocalTunnelRelayAndShutdown(t *testing.T) {
 	}
 }
 
-func TestDockerEndpointLocalOnly(t *testing.T) {
-	for _, value := range []string{"unix:///var/run/docker.sock", "npipe:////./pipe/dockerDesktopLinuxEngine"} {
-		if !localDockerEndpoint(value) {
-			t.Fatalf("rejected local endpoint %s", value)
+func TestLocalAdminThroughTunnel(t *testing.T) {
+	listener, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	origin := "http://" + listener.Addr().String()
+	wrap, err := LocalAdmin(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := httptest.NewServer(wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})))
+	defer backend.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- serveTunnel(ctx, listener, func(conn net.Conn) {
+			upstream, err := net.Dial("tcp4", backend.Listener.Addr().String())
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer upstream.Close()
+			go io.Copy(upstream, conn)
+			io.Copy(conn, upstream)
+		})
+	}()
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		req, err := http.NewRequestWithContext(ctx, method, origin, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if method == http.MethodPost {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			t.Errorf("%s status = %d, want %d", method, resp.StatusCode, http.StatusNoContent)
 		}
 	}
-	for _, value := range []string{"tcp://127.0.0.1:2375", "ssh://localhost", "npipe:////remote/pipe/docker", "unix://remote/docker.sock"} {
-		if localDockerEndpoint(value) {
-			t.Fatalf("accepted nonlocal transport %s", value)
-		}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

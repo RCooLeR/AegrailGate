@@ -5,12 +5,12 @@ import (
 	"errors"
 	"io"
 	"net"
-	"net/url"
 	"os"
-	"os/exec"
 	"regexp"
-	"strings"
+	"strconv"
 	"time"
+
+	"github.com/RCooLeR/AegrailGate/internal/localdocker"
 )
 
 // AdminStream is the fixed in-container half of the operator's Docker exec tunnel.
@@ -33,19 +33,26 @@ func AdminStream() error {
 
 // Tunnel accepts only IPv6 host loopback and verifies the selected Docker context is local.
 func Tunnel(ctx context.Context, container string) error {
+	return localTunnel(ctx, container, "[::1]:9090", "/usr/local/bin/aegrail-gate")
+}
+
+// NativeTunnel opens the standalone native adapter's separate loopback endpoint.
+func NativeTunnel(ctx context.Context, container string, port int) error {
+	if port < 1 || port > 65535 {
+		return errors.New("invalid native admin tunnel port")
+	}
+	return localTunnel(ctx, container, net.JoinHostPort("::1", strconv.Itoa(port)), "/usr/local/bin/aegrail-nginx")
+}
+
+func localTunnel(ctx context.Context, container, listen, executable string) error {
 	if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`).MatchString(container) {
 		return errors.New("invalid container name")
 	}
-	selected, err := exec.CommandContext(ctx, "docker", "context", "show").Output()
+	docker, err := localdocker.Current(ctx)
 	if err != nil {
-		return errors.New("cannot read active Docker context")
+		return err
 	}
-	endpoint, err := exec.CommandContext(ctx, "docker", "context", "inspect", strings.TrimSpace(string(selected)), "--format", "{{.Endpoints.docker.Host}}").Output()
-	address := strings.TrimSpace(string(endpoint))
-	if err != nil || !localDockerEndpoint(address) {
-		return errors.New("tunnel requires a local Unix socket or Windows named-pipe Docker endpoint")
-	}
-	l, err := net.Listen("tcp6", "[::1]:9090")
+	l, err := net.Listen("tcp6", listen)
 	if err != nil {
 		return err
 	}
@@ -53,29 +60,13 @@ func Tunnel(ctx context.Context, container string) error {
 	return serveTunnel(ctx, l, func(conn net.Conn) {
 		request, cancel := context.WithTimeout(ctx, 35*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(request, "docker", "--host", address, "exec", "-i", container, "/usr/local/bin/aegrail-gate", "admin-stream")
-		for _, value := range os.Environ() {
-			key, _, _ := strings.Cut(value, "=")
-			switch strings.ToUpper(key) {
-			case "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH":
-			default:
-				cmd.Env = append(cmd.Env, value)
-			}
-		}
+		cmd := docker.Command(request, "exec", "-i", container, executable, "admin-stream")
 		cmd.WaitDelay = 2 * time.Second
 		cmd.Stdin = conn
 		cmd.Stdout = conn
 		cmd.Stderr = io.Discard
 		_ = cmd.Run()
 	})
-}
-
-func localDockerEndpoint(address string) bool {
-	if regexp.MustCompile(`^npipe:////\./pipe/[A-Za-z0-9_.-]+$`).MatchString(address) {
-		return true
-	}
-	u, err := url.Parse(address)
-	return err == nil && u.Scheme == "unix" && u.Host == "" && strings.HasPrefix(u.Path, "/") && u.Path != "/" && u.RawQuery == "" && u.Fragment == "" && u.User == nil
 }
 
 func serveTunnel(ctx context.Context, l net.Listener, relay func(net.Conn)) error {

@@ -15,12 +15,17 @@ and [bundle source](https://github.com/corazawaf/coraza-coreruleset/tree/crs/v4.
 The Rules tab lists all 645 IDs from the pinned Coraza and CRS files, including
 SQL injection, cross-site scripting, file inclusion and command injection detectors.
 A production site also lists seven Gate traffic controls and its sensitivity
-setting, for 653 entries before local exceptions. Each row identifies the source,
+setting, for 653 entries before local exceptions in the Go adapters. The native build adds
+five internal request and traffic-control entries. Each row identifies the source,
 description and effective status for the selected site. Internal controls and
 response-phase rules are identified separately. Gate inspects inbound HTTP
-traffic only. Increasing sensitivity activates the rules for that paranoia level.
+traffic only. The embedded and standalone Go adapters use the selected
+sensitivity for both detection and blocking. Native Nginx evaluates inbound
+rules through PL4 and uses the selected sensitivity for the blocking score.
 
-Audit and debug logging are disabled. Exportable events contain numeric rule
+The Go adapters disable audit and debug logs. The native Nginx build uses a
+custom audit writer that sends only generated request IDs and numeric rule IDs
+to a local socket. Exportable events contain numeric rule
 IDs, decisions, fixed route labels and request IDs. Detect-only records matches
 and forwards the request. In enforce, a blocking decision from Coraza returns
 403. Transport and inspection failures reject in either mode.
@@ -39,7 +44,7 @@ catalog removes it for the whole selected site. Use an exact exception to
 keep that detector active on the site's other routes.
 Percent-encoded paths do not inherit a plain-path exception.
 
-Requests are bounded to 1 MiB, buffered entirely in memory and replayed byte
+In the Go adapters, requests are bounded to 1 MiB, buffered entirely in memory and replayed byte
 for byte. A five-second read deadline is mandatory for a nonempty body;
 ResponseWriter wrappers must implement `Unwrap` or expose deadlines.
 Unsupported deadlines reject with 503. Hosts should also set server header,
@@ -51,6 +56,9 @@ forwards the ID in `X-Request-ID`; events and response headers share that ID.
 CONNECT, upgrades, content codings and trailers are unsupported and rejected.
 Only HTTP/1.x and HTTP/2 requests are supported. Raw URL and body forwarding
 are preserved. No application response is buffered.
+
+The native Nginx adapter enforces the same 1 MiB request limit. Its connector,
+timeouts and fixed-upstream profile are described in the [native deployment guide](nginx-native.md).
 
 `OpenDemo` additionally enables the harmless exact header
 `X-AegrailGate-Demo: marker` as rule 100001. Production `Open` never loads

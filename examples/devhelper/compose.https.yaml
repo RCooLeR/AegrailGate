@@ -1,0 +1,40 @@
+services:
+  local-certificate:
+    image: aegrail-gate-nginx:devhelper-local
+    entrypoint: ["/bin/sh", "/init-local-tls.sh"]
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=2m,uid=10001,gid=10001,mode=0700
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./init-local-tls.sh:/init-local-tls.sh:ro
+      - test-tls:/var/lib/aegrail-gate
+  gate:
+    depends_on:
+      local-certificate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - type: bind
+        source: ./https-site.conf
+        target: /etc/nginx/devhelper-optional/https.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: test-tls
+        target: /etc/nginx/devhelper-tls
+        read_only: true
+        volume:
+          nocopy: true
+      - type: bind
+        source: ${DEVHELPER_GATE_UPSTREAM_CA:?Set DEVHELPER_GATE_UPSTREAM_CA to the public development CA certificate}
+        target: /etc/nginx/devhelper-upstream-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+volumes:
+  test-tls: {}
