@@ -25,6 +25,7 @@ type Hit struct {
 	RuleID    int       `json:"rule_id,omitempty"`
 	RequestID string    `json:"request_id"`
 	Target    string    `json:"target,omitempty"`
+	UserAgent string    `json:"user_agent,omitempty"`
 
 	matchedRules []int
 }
@@ -131,13 +132,33 @@ func peerIP(remote string) string {
 	return ""
 }
 
+func sanitizeHitUserAgent(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(min(len(raw), 200))
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if b.Len()+len(string(r)) > 200 {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func (s *Store) inspect(id string, site *siteState, active engine, policy Policy, next http.Handler, w http.ResponseWriter, r *http.Request) {
 	requestID := gateRequestID(r)
 	r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, requestID))
 	out := &trafficWriter{ResponseWriter: w}
 	out.Header().Set("X-Request-ID", requestID)
 	hit := Hit{SiteID: id, IP: peerIP(r.RemoteAddr), Method: trafficMethod(r.Method),
-		Route: trafficRoute(r, policy.Protection), Class: trafficClass(r), RequestID: requestID, Action: "allowed"}
+		Route: trafficRoute(r, policy.Protection), Class: trafficClass(r), RequestID: requestID, Action: "allowed",
+		UserAgent: sanitizeHitUserAgent(r.UserAgent())}
 	capture := site.captureTargets.Load()
 	if capture {
 		hit.Target = liveRequestTarget(r.URL, policy.Protection)

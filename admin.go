@@ -38,6 +38,7 @@ type siteView struct {
 	// and Brute force tabs already show, for adapters that render their own screens.
 	Traffic []Hit            `json:"traffic"`
 	Blocks  []TemporaryBlock `json:"blocks"`
+	Catalog []RuleInfo       `json:"catalog,omitempty"`
 }
 type adminView struct {
 	Sites []siteView `json:"sites"`
@@ -231,8 +232,10 @@ func (s *Store) Admin(scope string) http.Handler {
 			return
 		}
 		if jsonResponse {
+			native := s.native != nil
 			for i := range v.Sites {
 				v.Sites[i].Traffic, v.Sites[i].Blocks = s.traffic(v.Sites[i].ID), s.blocks(v.Sites[i].ID)
+				v.Sites[i].Catalog = ruleCatalog(v.Sites[i].Active.Policy, s.demo, native)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			if r.Method != http.MethodHead {
