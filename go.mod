@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/corazawaf/coraza-coreruleset/coraza/v3 v3.8.1
 	github.com/corazawaf/coraza-coreruleset/crs/v4 v4.31.0
-	github.com/corazawaf/coraza/v3 v3.8.1
+	github.com/corazawaf/coraza/v3 v3.8.2-0.20261007021810-05580fded7b3
 	github.com/jcchavezs/mergefs v0.1.1
 )
 
