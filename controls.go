@@ -13,27 +13,48 @@ import (
 	"time"
 )
 
+// RouteRateLimit overrides the global requests-per-minute threshold for a
+// specific canonical path (exact or prefix).
+type RouteRateLimit struct {
+	Route             string `json:"route"`
+	Match             string `json:"match,omitempty"` // "" or "exact" | "prefix"
+	RequestsPerMinute int    `json:"requests_per_minute"`
+}
+
+// RouteBodyLimit overrides the default request body size limit for a specific path.
+type RouteBodyLimit struct {
+	Route        string `json:"route"`
+	Match        string `json:"match,omitempty"`
+	MaxBodyBytes int64  `json:"max_body_bytes"`
+}
+
 // Protection configures bounded per-client traffic controls. IP allowlisting never
 // bypasses the WAF, explicit blocks, or the WordPress probe detector.
 type Protection struct {
-	EnabledRate              bool     `json:"rate_enabled"`
-	RequestsPerMinute        int      `json:"requests_per_minute"`
-	NotFoundPerMinute        int      `json:"not_found_per_minute"`
-	CrawlerRequestsPerMinute int      `json:"crawler_requests_per_minute"`
-	CrawlerNotFoundPerMinute int      `json:"crawler_not_found_per_minute"`
-	LoginFailures            int      `json:"login_failures"`
-	ResetAttempts            int      `json:"reset_attempts"`
-	WindowMinutes            int      `json:"window_minutes"`
-	LockoutMinutes           int      `json:"lockout_minutes"`
-	RateCooldownMinutes      int      `json:"rate_cooldown_minutes,omitempty"`
-	BruteForce               bool     `json:"brute_force"`
-	WordPressProbes          bool     `json:"wordpress_probes"`
-	AllowIPs                 []string `json:"allow_ips"`
-	BlockIPs                 []string `json:"block_ips"`
-	LoginPaths               []string `json:"login_paths"`
-	ResetPaths               []string `json:"reset_paths"`
-	Ignore404                []string `json:"ignore_404"`
-	HistoryQueryKeys         []string `json:"history_query_keys,omitempty"`
+	EnabledRate              bool             `json:"rate_enabled"`
+	RequestsPerMinute        int              `json:"requests_per_minute"`
+	NotFoundPerMinute        int              `json:"not_found_per_minute"`
+	CrawlerRequestsPerMinute int              `json:"crawler_requests_per_minute"`
+	CrawlerNotFoundPerMinute int              `json:"crawler_not_found_per_minute"`
+	LoginFailures            int              `json:"login_failures"`
+	ResetAttempts            int              `json:"reset_attempts"`
+	WindowMinutes            int              `json:"window_minutes"`
+	LockoutMinutes           int              `json:"lockout_minutes"`
+	RateCooldownMinutes      int              `json:"rate_cooldown_minutes,omitempty"`
+	BruteForce               bool             `json:"brute_force"`
+	WordPressProbes          bool             `json:"wordpress_probes"`
+	AllowIPs                 []string         `json:"allow_ips"`
+	BlockIPs                 []string         `json:"block_ips"`
+	LoginPaths               []string         `json:"login_paths"`
+	ResetPaths               []string         `json:"reset_paths"`
+	Ignore404                []string         `json:"ignore_404"`
+	HistoryQueryKeys         []string         `json:"history_query_keys,omitempty"`
+	RouteRates               []RouteRateLimit `json:"route_rates,omitempty"`
+	MaxBodyBytes             int64            `json:"max_body_bytes,omitempty"`
+	RouteBodyLimits          []RouteBodyLimit `json:"route_body_limits,omitempty"`
+	AllowWebSockets          bool             `json:"allow_websockets,omitempty"`
+	DecompressGzip           bool             `json:"decompress_gzip,omitempty"`
+	VerifyCrawlers           bool             `json:"verify_crawlers,omitempty"`
 }
 
 func effectiveProtection(p *Protection) Protection {
@@ -96,8 +117,55 @@ func (p Protection) validate() error {
 			seen[key] = true
 		}
 	}
+	if p.MaxBodyBytes < 0 || p.MaxBodyBytes > maxConfigurableBodyBytes {
+		return errors.New("max_body_bytes must be between 0 (default 1 MiB) and 16777216")
+	}
+	if len(p.RouteRates) > 16 {
+		return errors.New("at most 16 per-route rate overrides are allowed")
+	}
+	seenRouteRates := map[string]bool{}
+	for _, rr := range p.RouteRates {
+		key := strings.TrimSuffix(rr.Route, "/")
+		if !routePattern.MatchString(rr.Route) || strings.Contains(rr.Route, "//") || (rr.Route != "/" && path.Clean(rr.Route) != key) {
+			return errors.New("route rate overrides require canonical ASCII paths")
+		}
+		if rr.Match != "" && rr.Match != "exact" && rr.Match != "prefix" {
+			return errors.New("route rate match must be exact or prefix")
+		}
+		if rr.RequestsPerMinute < 1 || rr.RequestsPerMinute > 100000 {
+			return errors.New("route rate requests_per_minute is outside supported bounds")
+		}
+		dedupe := rr.Match + "|" + key
+		if seenRouteRates[dedupe] {
+			return errors.New("duplicate route rate override")
+		}
+		seenRouteRates[dedupe] = true
+	}
+	if len(p.RouteBodyLimits) > 8 {
+		return errors.New("at most 8 per-route body size overrides are allowed")
+	}
+	seenRouteBody := map[string]bool{}
+	for _, rb := range p.RouteBodyLimits {
+		key := strings.TrimSuffix(rb.Route, "/")
+		if !routePattern.MatchString(rb.Route) || strings.Contains(rb.Route, "//") || (rb.Route != "/" && path.Clean(rb.Route) != key) {
+			return errors.New("route body overrides require canonical ASCII paths")
+		}
+		if rb.Match != "" && rb.Match != "exact" && rb.Match != "prefix" {
+			return errors.New("route body match must be exact or prefix")
+		}
+		if rb.MaxBodyBytes < 1024 || rb.MaxBodyBytes > maxConfigurableBodyBytes {
+			return errors.New("route max_body_bytes must be between 1024 and 16777216")
+		}
+		dedupe := rb.Match + "|" + key
+		if seenRouteBody[dedupe] {
+			return errors.New("duplicate route body limit override")
+		}
+		seenRouteBody[dedupe] = true
+	}
 	return nil
 }
+
+const maxConfigurableBodyBytes int64 = 16 << 20
 
 const (
 	manualBlockRule    = 1200001
@@ -136,6 +204,7 @@ func (w *controlWindow) add(now time.Time, duration time.Duration) int {
 
 type peerControls struct {
 	rate, missing, login, reset controlWindow
+	routeRates                  map[string]*controlWindow
 	keepUntil                   time.Time
 	blockedUntil                time.Time
 	blockedRule                 int
@@ -234,11 +303,30 @@ func (g *siteGuard) before(p Protection, r *http.Request) (ruleID int, status in
 	if !allowed && now.Before(entry.blockedUntil) && controlRuleEnabled(p, entry.blockedRule) {
 		return entry.blockedRule, http.StatusTooManyRequests, entry.blockedReason
 	}
-	requestLimit, _ := controlLimits(p, r)
+	requestLimit, _ := controlLimitsForPeer(p, r, address)
 	if p.EnabledRate && entry.rate.add(now, time.Minute) > requestLimit {
 		entry.lock(now, p, requestRateRule, "rate-limit")
 		if !allowed {
 			return requestRateRule, http.StatusTooManyRequests, "rate-limit"
+		}
+	}
+	if p.EnabledRate {
+		if routeRule, ok := matchRouteRateLimit(p.RouteRates, r.URL.Path); ok {
+			if entry.routeRates == nil {
+				entry.routeRates = map[string]*controlWindow{}
+			}
+			key := routeRule.Match + "|" + routeRule.Route
+			w := entry.routeRates[key]
+			if w == nil {
+				w = &controlWindow{}
+				entry.routeRates[key] = w
+			}
+			if w.add(now, time.Minute) > routeRule.RequestsPerMinute {
+				entry.lock(now, p, requestRateRule, "rate-limit")
+				if !allowed {
+					return requestRateRule, http.StatusTooManyRequests, "rate-limit"
+				}
+			}
 		}
 	}
 	return 0, 0, "site"
@@ -468,8 +556,15 @@ func trafficClass(r *http.Request) string {
 }
 
 func controlLimits(p Protection, r *http.Request) (requests, missing int) {
+	return controlLimitsForPeer(p, r, netip.Addr{})
+}
+
+func controlLimitsForPeer(p Protection, r *http.Request, peer netip.Addr) (requests, missing int) {
 	requests, missing = p.RequestsPerMinute, p.NotFoundPerMinute
 	if trafficClass(r) == "crawler" {
+		if p.VerifyCrawlers && peer.IsValid() && defaultCrawlerVerifier.isVerified(peer, r.UserAgent()) {
+			return requests, missing
+		}
 		if limit := p.CrawlerRequestsPerMinute; limit > 0 && (requests == 0 || limit < requests) {
 			requests = limit
 		}
@@ -478,4 +573,53 @@ func controlLimits(p Protection, r *http.Request) (requests, missing int) {
 		}
 	}
 	return requests, missing
+}
+
+func matchRouteRateLimit(rules []RouteRateLimit, requestPath string) (RouteRateLimit, bool) {
+	cleanPath := strings.TrimSuffix(requestPath, "/")
+	if cleanPath == "" {
+		cleanPath = "/"
+	}
+	for _, rr := range rules {
+		target := strings.TrimSuffix(rr.Route, "/")
+		if target == "" {
+			target = "/"
+		}
+		if rr.Match == "prefix" {
+			if target == "/" || cleanPath == target || strings.HasPrefix(cleanPath, target+"/") {
+				return rr, true
+			}
+		} else if cleanPath == target {
+			return rr, true
+		}
+	}
+	return RouteRateLimit{}, false
+}
+
+func effectiveMaxBodyBytes(p *Protection, requestPath string) int64 {
+	limit := int64(maxRequestBody)
+	if p == nil {
+		return limit
+	}
+	if p.MaxBodyBytes > 0 {
+		limit = p.MaxBodyBytes
+	}
+	cleanPath := strings.TrimSuffix(requestPath, "/")
+	if cleanPath == "" {
+		cleanPath = "/"
+	}
+	for _, rb := range p.RouteBodyLimits {
+		target := strings.TrimSuffix(rb.Route, "/")
+		if target == "" {
+			target = "/"
+		}
+		if rb.Match == "prefix" {
+			if target == "/" || cleanPath == target || strings.HasPrefix(cleanPath, target+"/") {
+				return rb.MaxBodyBytes
+			}
+		} else if cleanPath == target {
+			return rb.MaxBodyBytes
+		}
+	}
+	return limit
 }

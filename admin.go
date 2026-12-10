@@ -140,6 +140,7 @@ type panelView struct {
 	Versions                                                                     []adminSetting
 	Native                                                                       bool
 	Advisor                                                                      AdvisorReport
+	LatestDiff                                                                   []PolicyDiffLine
 }
 
 // Admin serves the shared control panel. Adapters must authenticate, authorize
@@ -158,6 +159,10 @@ func (s *Store) Admin(scope string) http.Handler {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPost {
 			w.Header().Set("Allow", "GET, HEAD, POST")
 			http.Error(w, "Method not allowed", 405)
+			return
+		}
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (r.URL.Path == "/metrics" || strings.HasSuffix(r.URL.Path, "/metrics")) {
+			s.serveMetrics(w, r, scope)
 			return
 		}
 		selected := r.URL.Query().Get("site")
@@ -231,6 +236,16 @@ func (s *Store) Admin(scope string) http.Handler {
 		current, ok := selectAdminSite(v, selected)
 		if !ok {
 			http.NotFound(w, r)
+			return
+		}
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Query().Get("export") == "1" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="aegrail-gate-%s-rev%d.json"`, current.ID, current.Active.Version))
+			if r.Method != http.MethodHead {
+				enc := json.NewEncoder(w)
+				enc.SetIndent("", "  ")
+				_ = enc.Encode(current.Active.Policy)
+			}
 			return
 		}
 		if jsonResponse {
@@ -388,6 +403,9 @@ func (s *Store) makePanel(v adminView, current siteView, draft Policy, r *http.R
 	}
 	data.Blocks = s.blocks(current.ID)
 	data.Advisor = buildAdvisorReport(current.Active.Policy, hits, current.Events, allRules, time.Now().UTC())
+	if len(current.History) > 1 {
+		data.LatestDiff = diffPolicies(current.History[1].Policy, current.History[0].Policy)
+	}
 	if data.Tab == "traffic" {
 		data.TrafficCapture = s.sites[current.ID].captureTargets.Load()
 		data.TrafficHistoryError = s.RequestHistoryError(current.ID) != nil
@@ -575,7 +593,20 @@ func (s *Store) mergeAdminForm(active Policy, f url.Values) (Policy, string, err
 		protection.HistoryQueryKeys = formLines(f.Get("history_query_keys"))
 		p.Protection = &protection
 	case "history":
-		if action != "rollback" {
+		switch action {
+		case "rollback":
+			return p, action, nil
+		case "import-policy":
+			raw := strings.TrimSpace(f.Get("policy_json"))
+			if raw == "" {
+				return fail(errors.New("paste a policy JSON document to import"))
+			}
+			var imported Policy
+			if err := decodeStrict(strings.NewReader(raw), &imported); err != nil {
+				return fail(errors.New("invalid policy JSON document"))
+			}
+			return imported, "apply", nil
+		default:
 			return fail(errors.New("unknown history action"))
 		}
 	default:
@@ -595,6 +626,8 @@ func cloneAdminPolicy(p Policy) Policy {
 		v.ResetPaths = slices.Clone(v.ResetPaths)
 		v.Ignore404 = slices.Clone(v.Ignore404)
 		v.HistoryQueryKeys = slices.Clone(v.HistoryQueryKeys)
+		v.RouteRates = slices.Clone(v.RouteRates)
+		v.RouteBodyLimits = slices.Clone(v.RouteBodyLimits)
 		p.Protection = &v
 	}
 	return p

@@ -59,20 +59,24 @@ func run(args []string) error {
 		origin := fs.String("admin-origin", "http://[::1]:9092", "exact browser origin of the private operator tunnel")
 		localAdmin := fs.Bool("local-admin", false, "allow passwordless access through a private local operator tunnel")
 		historyDir := fs.String("request-history-dir", "", "private directory for bounded, redacted request targets and traffic history")
+		workers := fs.Int("workers", 1, "number of native Nginx worker processes (1-16)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
+		}
+		if *workers < 1 || *workers > 16 {
+			return errors.New("workers must be between 1 and 16")
 		}
 		u, err := url.Parse(*origin)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 			return errors.New("invalid private admin origin")
 		}
-		return serve(*site, *origin, *demo, *localAdmin, *historyDir)
+		return serve(*site, *origin, *demo, *localAdmin, *historyDir, *workers)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
 }
 
-func serve(site, origin string, demo, localAdmin bool, historyDir string) (result error) {
+func serve(site, origin string, demo, localAdmin bool, historyDir string, workers int) (result error) {
 	var wrapAdmin func(http.Handler) (http.Handler, error)
 	if localAdmin {
 		wrap, err := gateway.LocalAdmin(origin)
@@ -104,7 +108,7 @@ func serve(site, origin string, demo, localAdmin bool, historyDir string) (resul
 	defer l.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	runtime := &nginxruntime.Runtime{Demo: demo, LocalAdmin: localAdmin, Site: site}
+	runtime := &nginxruntime.Runtime{Demo: demo, LocalAdmin: localAdmin, Site: site, Workers: workers}
 	if err := runtime.ListenIPC(ctx); err != nil {
 		return err
 	}

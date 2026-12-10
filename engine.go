@@ -2,6 +2,7 @@ package gate
 
 import (
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"io/fs"
@@ -43,12 +44,13 @@ type exceptionScope struct {
 }
 
 type corazaEngine struct {
-	base      coraza.WAF
-	exact     map[string]int
-	prefixes  []exceptionScope
-	mode      string
-	active    chan struct{}
-	detectors map[int]bool
+	base       coraza.WAF
+	exact      map[string]int
+	prefixes   []exceptionScope
+	mode       string
+	protection *Protection
+	active     chan struct{}
+	detectors  map[int]bool
 }
 
 func compilePolicy(p Policy) (engine, error)     { return buildEngine(p, false) }
@@ -88,8 +90,19 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 	}
 	exactScopes := map[string]int{}
 	var prefixScopes []exceptionScope
+	maxBody := int64(maxRequestBody)
+	if p.Protection != nil {
+		if p.Protection.MaxBodyBytes > maxBody {
+			maxBody = p.Protection.MaxBodyBytes
+		}
+		for _, rb := range p.Protection.RouteBodyLimits {
+			if rb.MaxBodyBytes > maxBody {
+				maxBody = rb.MaxBodyBytes
+			}
+		}
+	}
 	makeWAF := func() (coraza.WAF, error) {
-		directives := "SecRuleEngine On\nSecAuditEngine Off\nSecDebugLogLevel 0\nSecRequestBodyAccess On\nSecRequestBodyLimit 1048576\nSecRequestBodyInMemoryLimit 1048576\nSecRequestBodyLimitAction Reject\nSecResponseBodyAccess Off\n"
+		directives := fmt.Sprintf("SecRuleEngine On\nSecAuditEngine Off\nSecDebugLogLevel 0\nSecRequestBodyAccess On\nSecRequestBodyLimit %d\nSecRequestBodyInMemoryLimit %d\nSecRequestBodyLimitAction Reject\nSecResponseBodyAccess Off\n", maxBody, maxBody)
 		cfg := coraza.NewWAFConfig().WithRootFS(ruleFS{mergefs.Merge(coreruleset.FS, corazaconf.FS)}).WithDirectivesFromFile("@coraza.conf-recommended").WithDirectives(directives).WithDirectivesFromFile("@crs-setup.conf.example")
 		cfg = cfg.WithDirectives(fmt.Sprintf(`SecAction "id:1100000,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d'"`, level, level))
 		for i, k := range order {
@@ -125,7 +138,13 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 	if demo {
 		eligible[DemoRuleID] = true
 	}
-	e := &corazaEngine{base: base, exact: exactScopes, prefixes: prefixScopes, mode: p.Mode, active: make(chan struct{}, defaultInspectionConcurrency), detectors: eligible}
+	var protCopy *Protection
+	if p.Protection != nil {
+		cp := *p.Protection
+		cp.RouteBodyLimits = append([]RouteBodyLimit(nil), p.Protection.RouteBodyLimits...)
+		protCopy = &cp
+	}
+	e := &corazaEngine{base: base, exact: exactScopes, prefixes: prefixScopes, mode: p.Mode, protection: protCopy, active: make(chan struct{}, defaultInspectionConcurrency), detectors: eligible}
 	return e, nil
 }
 
@@ -163,17 +182,26 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 		emit(Event{Time: time.Now().UTC(), SiteID: siteID, Route: route, RuleID: id, Action: action, RequestID: requestID})
 	}
 	reject := func(code int) { event(0, "rejected"); http.Error(w, http.StatusText(code), code) }
-	if r.Method == http.MethodConnect || r.ProtoMajor < 1 || r.ProtoMajor > 3 || r.Header.Get("Upgrade") != "" || r.Header.Get("Content-Encoding") != "" || len(r.Trailer) > 0 {
+	allowWS := e.protection != nil && e.protection.AllowWebSockets
+	decompressGzip := e.protection != nil && e.protection.DecompressGzip
+	upgradeHeader := r.Header.Get("Upgrade")
+	contentEncoding := strings.TrimSpace(r.Header.Get("Content-Encoding"))
+	unsupportedUpgrade := upgradeHeader != "" && !(allowWS && strings.EqualFold(upgradeHeader, "websocket"))
+	unsupportedEncoding := contentEncoding != "" && !(decompressGzip && strings.EqualFold(contentEncoding, "gzip"))
+	if r.Method == http.MethodConnect || r.ProtoMajor < 1 || r.ProtoMajor > 3 || unsupportedUpgrade || unsupportedEncoding || len(r.Trailer) > 0 {
 		reject(http.StatusUnsupportedMediaType)
 		return
 	}
-	if r.ContentLength > maxRequestBody {
+	bodyLimit := effectiveMaxBodyBytes(e.protection, r.URL.Path)
+	if r.ContentLength > bodyLimit {
 		reject(http.StatusRequestEntityTooLarge)
 		return
 	}
 	// Read the bounded body before acquiring a Coraza inspection slot so slow
 	// clients cannot starve inspection concurrency for other visitors.
 	var body []byte
+	var inspectBody []byte
+	decompressedGzip := false
 	if r.Body != nil && r.Body != http.NoBody {
 		rc := http.NewResponseController(w)
 		// A real server must expose read deadlines, including through Unwrap wrappers.
@@ -182,18 +210,38 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 			return
 		}
 		var err error
-		body, err = io.ReadAll(io.LimitReader(r.Body, maxRequestBody+1))
+		body, err = io.ReadAll(io.LimitReader(r.Body, bodyLimit+1))
 		_ = r.Body.Close()
 		_ = rc.SetReadDeadline(time.Time{})
 		if err != nil {
 			reject(http.StatusBadRequest)
 			return
 		}
-		if len(body) > maxRequestBody {
+		if int64(len(body)) > bodyLimit {
 			reject(http.StatusRequestEntityTooLarge)
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
+		inspectBody = body
+		if decompressGzip && strings.EqualFold(contentEncoding, "gzip") && len(body) > 0 {
+			gz, gzErr := gzip.NewReader(bytes.NewReader(body))
+			if gzErr != nil {
+				reject(http.StatusBadRequest)
+				return
+			}
+			decompressed, decErr := io.ReadAll(io.LimitReader(gz, bodyLimit+1))
+			_ = gz.Close()
+			if decErr != nil {
+				reject(http.StatusBadRequest)
+				return
+			}
+			if int64(len(decompressed)) > bodyLimit {
+				reject(http.StatusRequestEntityTooLarge)
+				return
+			}
+			inspectBody = decompressed
+			decompressedGzip = true
+		}
 	}
 	acquired := false
 	select {
@@ -242,14 +290,16 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 	if scopeHeader != "" {
 		tx.AddRequestHeader("X-AegrailGate-Internal-Scope", scopeHeader)
 	}
-	if r.ContentLength >= 0 {
+	if decompressedGzip {
+		tx.AddRequestHeader("Content-Length", strconv.Itoa(len(inspectBody)))
+	} else if r.ContentLength >= 0 {
 		tx.AddRequestHeader("Content-Length", strconv.FormatInt(r.ContentLength, 10))
 	}
 	for _, encoding := range r.TransferEncoding {
 		tx.AddRequestHeader("Transfer-Encoding", encoding)
 	}
 	for key, values := range r.Header {
-		if strings.EqualFold(key, "Content-Length") || strings.EqualFold(key, "Transfer-Encoding") || strings.EqualFold(key, "X-AegrailGate-Internal-Scope") {
+		if strings.EqualFold(key, "Content-Length") || strings.EqualFold(key, "Transfer-Encoding") || strings.EqualFold(key, "X-AegrailGate-Internal-Scope") || (decompressedGzip && strings.EqualFold(key, "Content-Encoding")) {
 			continue
 		}
 		for _, value := range values {
@@ -259,7 +309,7 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 	interruption := tx.ProcessRequestHeaders()
 	if interruption == nil {
 		var err error
-		interruption, _, err = tx.WriteRequestBody(body)
+		interruption, _, err = tx.WriteRequestBody(inspectBody)
 		if err != nil {
 			reject(http.StatusBadRequest)
 			return

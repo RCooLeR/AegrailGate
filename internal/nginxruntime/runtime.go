@@ -40,6 +40,7 @@ type Runtime struct {
 	Demo        bool
 	LocalAdmin  bool
 	Site        string
+	Workers     int
 	store       atomic.Pointer[gate.Store]
 	mu          sync.Mutex
 	current     *generation
@@ -158,11 +159,16 @@ func (m *Runtime) load(g *generation) error {
 	if err := g.selectFiles(); err != nil {
 		return err
 	}
-	if err := exec.Command(binary, "-t", "-c", config).Run(); err != nil {
+	workers := m.Workers
+	if workers <= 0 {
+		workers = 1
+	}
+	globalDirectives := fmt.Sprintf("daemon off; worker_processes %d;", workers)
+	if err := exec.Command(binary, "-t", "-c", config, "-g", globalDirectives).Run(); err != nil {
 		return errors.New("nginx configuration check failed")
 	}
 	if m.master == nil {
-		m.master = exec.Command(binary, "-c", config, "-g", "daemon off;")
+		m.master = exec.Command(binary, "-c", config, "-g", globalDirectives)
 		m.master.Stderr = os.Stderr
 		if err := m.master.Start(); err != nil {
 			m.master = nil
@@ -176,6 +182,7 @@ func (m *Runtime) load(g *generation) error {
 	transport := &http.Transport{DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 600 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	confirmed := map[string]bool{}
 	for until := time.Now().Add(12 * time.Second); time.Now().Before(until); {
 		select {
 		case <-m.done:
@@ -188,9 +195,14 @@ func (m *Runtime) load(g *generation) error {
 		if err == nil {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 2048))
 			resp.Body.Close()
-			if resp.StatusCode == 418 && resp.Header.Get("X-Aegrail-Revision") == strconv.FormatInt(g.revision, 10) &&
-				onlyWorker(m.master.Process.Pid, resp.Header.Get("X-Aegrail-Worker")) {
-				return nil
+			if resp.StatusCode == 418 && resp.Header.Get("X-Aegrail-Revision") == strconv.FormatInt(g.revision, 10) {
+				workerPID := resp.Header.Get("X-Aegrail-Worker")
+				if pidPattern.MatchString(workerPID) {
+					confirmed[workerPID] = true
+				}
+				if allWorkersConfirmed(m.master.Process.Pid, confirmed, workers) {
+					return nil
+				}
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -200,18 +212,27 @@ func (m *Runtime) load(g *generation) error {
 
 var pidPattern = regexp.MustCompile("^[1-9][0-9]{0,9}$")
 
-// The supported Linux profile has one worker. Refuse to acknowledge a revision
-// while an old worker can still serve requests, or a second worker is present.
-func onlyWorker(master int, claimed string) bool {
-	if !pidPattern.MatchString(claimed) {
-		return false
+// allWorkersConfirmed verifies that the Nginx master currently owns exactly
+// expectedWorkers worker processes and every one of them has answered a probe
+// for the newly activated generation (no stale workers left behind).
+func allWorkersConfirmed(master int, confirmed map[string]bool, expectedWorkers int) bool {
+	if expectedWorkers <= 0 {
+		expectedWorkers = 1
 	}
 	children, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/children", master, master))
 	if err != nil {
 		return false
 	}
 	pids := strings.Fields(string(children))
-	return len(pids) == 1 && pids[0] == claimed
+	if len(pids) != expectedWorkers {
+		return false
+	}
+	for _, pid := range pids {
+		if !pidPattern.MatchString(pid) || !confirmed[pid] {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Runtime) Done() <-chan struct{} { return m.done }

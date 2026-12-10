@@ -51,7 +51,33 @@
           "type":["array","null"],"maxItems":16,"uniqueItems":true,
           "items":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,31}$"},
           "description":"Additional public query fields for the opt-in private request history. Credential names and built-in fields are reserved."
-        }
+        },
+        "route_rates": {
+          "type":["array","null"],"maxItems":16,
+          "items":{
+            "type":"object","additionalProperties":false,"required":["route","requests_per_minute"],
+            "properties":{
+              "route":{"$ref":"#/$defs/path"},
+              "match":{"enum":["","exact","prefix"]},
+              "requests_per_minute":{"type":"integer","minimum":1,"maximum":100000}
+            }
+          }
+        },
+        "max_body_bytes": {"type":"integer","minimum":0,"maximum":16777216},
+        "route_body_limits": {
+          "type":["array","null"],"maxItems":8,
+          "items":{
+            "type":"object","additionalProperties":false,"required":["route","max_body_bytes"],
+            "properties":{
+              "route":{"$ref":"#/$defs/path"},
+              "match":{"enum":["","exact","prefix"]},
+              "max_body_bytes":{"type":"integer","minimum":1024,"maximum":16777216}
+            }
+          }
+        },
+        "allow_websockets": {"type":"boolean"},
+        "decompress_gzip": {"type":"boolean"},
+        "verify_crawlers": {"type":"boolean"}
       }
     }
   },
