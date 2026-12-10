@@ -1,6 +1,6 @@
 module github.com/RCooLeR/AegrailGate
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/corazawaf/coraza-coreruleset/coraza/v3 v3.8.1

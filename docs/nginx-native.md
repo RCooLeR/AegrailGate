@@ -13,7 +13,7 @@ flowchart LR
 
 ## Start the local demo
 
-Use Go 1.27.4 and a local Docker context running Linux containers. From the Gate checkout, set `AEGRAIL_GATE_ADMIN_TOKEN_FILE` to the absolute path of a private file containing a random token of at least 32 characters. The file must be readable by UID 10001 in the container. On Linux, if granting read access through file permissions, keep the file in a directory accessible only to your host account. Docker Compose mounts the file as a secret. The panel uses the built-in local `admin` account, with the token as its password.
+Use Go 1.27.5 and a local Docker context running Linux containers. From the Gate checkout, set `AEGRAIL_GATE_ADMIN_TOKEN_FILE` to the absolute path of a private file containing a random token of at least 32 characters. The file must be readable by UID 10001 in the container. On Linux, if granting read access through file permissions, keep the file in a directory accessible only to your host account. Docker Compose mounts the file as a secret. The panel uses the built-in local `admin` account, with the token as its password.
 
 ```powershell
 docker compose -p aegrail-gate-native-smoke -f examples/nginx-native/compose.yaml up --build -d
@@ -65,4 +65,4 @@ The checked-in image builds Nginx, the matching dynamic Coraza connector, libcor
 
 ## Build provenance
 
-The Dockerfile pins Nginx 1.30.8, the Coraza Nginx connector commit, libcoraza 1.8.1 and base image digests. The source archives have SHA-256 checksums. The helper exports the exact embedded Coraza v3.8.1 configuration and OWASP CRS v4.31.0 rules and data at image build time. The image includes the corresponding notices and licenses. [Native notices](../licenses/NATIVE-NGINX-NOTICE) · [Rule versions and update procedure](rules.md) · [Adapter decision](adr-nginx.md)
+The Dockerfile pins Nginx 1.30.9, the Coraza Nginx connector commit, libcoraza 1.8.1 and base image digests. The source archives have SHA-256 checksums. The helper exports the exact embedded Coraza v3.8.1 configuration and OWASP CRS v4.31.0 rules and data at image build time. The image includes the corresponding notices and licenses. [Native notices](../licenses/NATIVE-NGINX-NOTICE) · [Rule versions and update procedure](rules.md) · [Adapter decision](adr-nginx.md)

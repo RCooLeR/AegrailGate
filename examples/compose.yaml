@@ -38,7 +38,7 @@ services:
     security_opt: [no-new-privileges:true]
 
   mock:
-    image: nginx:1.29.3-alpine@sha256:b3c656d55d7ad751196f21b7fd2e8d4da9cb430e32f646adcf92441b72f82b14
+    image: nginx:1.30.9-alpine@sha256:f4d899d80aace5e118306956588eb256be0a1bcac97058d98e4788cd1c9082d5
     read_only: true
     tmpfs:
       - /var/cache/nginx:rw,noexec,nosuid,size=8m

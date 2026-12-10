@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
 # libcoraza is a Go shared library loaded after fork and needs glibc's dynamic TLS support.
-FROM golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee AS nginx-build
+FROM golang:1.27.5-trixie@sha256:523e75d7317f946a01ec5c2be132f9b54a7440a23c82cc1c05410652921e8001 AS nginx-build
 ENV GOTOOLCHAIN=local GOWORK=off
 RUN apt-get update && \
     apt-get install -y --no-install-recommends build-essential libssl-dev libpcre2-dev zlib1g-dev && \
     rm -rf /var/lib/apt/lists/*
 
-ADD --checksum=sha256:f867314ada32e717b949930859656c48a72dc6657aec598db58af2f98a40e1c1 https://nginx.org/download/nginx-1.30.8.tar.gz /tmp/nginx.tar.gz
+ADD --checksum=sha256:ac9d2bdee6da1f98e12eedf25775048dab2ca2253a4979f54f0402eaaf414039 https://nginx.org/download/nginx-1.30.9.tar.gz /tmp/nginx.tar.gz
 ADD --checksum=sha256:85614a7fac0409e51e8142465cdddcaf9c9141b9adce43f744948a109967264c https://codeload.github.com/corazawaf/coraza-nginx/tar.gz/cadfea4debffbdf8f452d81edd094069d8ff3f3f /tmp/coraza-nginx.tar.gz
 ADD --checksum=sha256:e8aeca2cd5ce9b7ace2d4ad5ed15302bfd48381e50a007c38373b9b8eceacbbc https://codeload.github.com/corazawaf/libcoraza/tar.gz/2373441ac3535b2eb64d085c31bf4ca794655a87 /tmp/libcoraza.tar.gz
 RUN mkdir -p /build/nginx /build/coraza-nginx /build/libcoraza && \
@@ -52,7 +52,7 @@ RUN ./configure \
     make -j "$(getconf _NPROCESSORS_ONLN)" && \
     strip objs/nginx objs/ngx_http_coraza_module.so
 
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS helper-build
+FROM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS helper-build
 ENV GOTOOLCHAIN=local GOWORK=off
 WORKDIR /src
 COPY go.mod go.sum ./

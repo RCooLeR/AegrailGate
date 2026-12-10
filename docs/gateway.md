@@ -17,7 +17,7 @@ flowchart LR
 
 ## Local build
 
-Use Go 1.27.4 or newer:
+Use Go 1.27.5 or newer:
 
 ```sh
 go build ./cmd/aegrail-gate

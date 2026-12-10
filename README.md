@@ -4,7 +4,7 @@ A local, self-hosted inbound web application firewall for Go applications and HT
 
 ## Try the local demo
 
-Use Go 1.27.4 and Docker Desktop in its local Linux context. From the Gate checkout:
+Use Go 1.27.5 and Docker Desktop in its local Linux context. From the Gate checkout:
 
 ```powershell
 go test ./...
