@@ -65,7 +65,7 @@ on restart; versioned settings and explicit access lists persist with the policy
 
 The protection JSON fields are `rate_enabled`, `requests_per_minute`, `not_found_per_minute`,
 `crawler_requests_per_minute`, `crawler_not_found_per_minute`, `login_failures`, `reset_attempts`,
-`window_minutes`, `lockout_minutes`, `brute_force`, `wordpress_probes`, `allow_ips`, `block_ips`,
+`window_minutes`, `lockout_minutes`, optional `rate_cooldown_minutes`, `brute_force`, `wordpress_probes`, `allow_ips`, `block_ips`,
 `login_paths`, `reset_paths` and `ignore_404`. Events use fixed rule IDs 1200001 through 1200007 and
 static labels; counters never retain request URLs, queries, header values or bodies.
 

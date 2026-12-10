@@ -25,6 +25,7 @@ type Protection struct {
 	ResetAttempts            int      `json:"reset_attempts"`
 	WindowMinutes            int      `json:"window_minutes"`
 	LockoutMinutes           int      `json:"lockout_minutes"`
+	RateCooldownMinutes      int      `json:"rate_cooldown_minutes,omitempty"`
 	BruteForce               bool     `json:"brute_force"`
 	WordPressProbes          bool     `json:"wordpress_probes"`
 	AllowIPs                 []string `json:"allow_ips"`
@@ -64,7 +65,8 @@ func (p Protection) validate() error {
 		p.NotFoundPerMinute < 0 || p.NotFoundPerMinute > 10000 ||
 		p.CrawlerRequestsPerMinute < 0 || p.CrawlerRequestsPerMinute > 100000 || p.CrawlerNotFoundPerMinute < 0 || p.CrawlerNotFoundPerMinute > 10000 ||
 		p.LoginFailures < 1 || p.LoginFailures > 100 || p.ResetAttempts < 0 || p.ResetAttempts > 100 ||
-		p.WindowMinutes < 1 || p.WindowMinutes > 1440 || p.LockoutMinutes < 1 || p.LockoutMinutes > 10080 {
+		p.WindowMinutes < 1 || p.WindowMinutes > 1440 || p.LockoutMinutes < 1 || p.LockoutMinutes > 10080 ||
+		p.RateCooldownMinutes < 0 || p.RateCooldownMinutes > 10080 {
 		return errors.New("traffic-control thresholds or time windows are outside supported bounds")
 	}
 	for _, list := range [][]string{p.AllowIPs, p.BlockIPs} {
@@ -195,7 +197,11 @@ func (p *peerControls) lock(now time.Time, settings Protection, rule int, reason
 	if now.Before(p.blockedUntil) {
 		return
 	}
-	p.blockedUntil = now.Add(time.Duration(settings.LockoutMinutes) * time.Minute)
+	minutes := settings.LockoutMinutes
+	if rule == requestRateRule && settings.RateCooldownMinutes > 0 {
+		minutes = settings.RateCooldownMinutes
+	}
+	p.blockedUntil = now.Add(time.Duration(minutes) * time.Minute)
 	p.blockedRule, p.blockedReason = rule, reason
 }
 
@@ -442,7 +448,7 @@ func wordpressProbe(r *http.Request) bool {
 	for part := range strings.SplitSeq(r.URL.RawQuery, "&") {
 		key, _, _ := strings.Cut(part, "=")
 		decoded, err := url.QueryUnescape(key)
-		if err == nil && decoded == "rest_route" {
+		if err == nil && strings.EqualFold(decoded, "rest_route") {
 			return true
 		}
 	}

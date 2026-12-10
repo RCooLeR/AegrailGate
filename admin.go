@@ -516,7 +516,11 @@ func (s *Store) mergeAdminForm(active Policy, f url.Values) (Policy, string, err
 			return fail(err)
 		}
 		protection.NotFoundPerMinute = n
-		for name, target := range map[string]*int{"crawler_requests_per_minute": &protection.CrawlerRequestsPerMinute, "crawler_not_found_per_minute": &protection.CrawlerNotFoundPerMinute} {
+		for name, target := range map[string]*int{
+			"crawler_requests_per_minute":  &protection.CrawlerRequestsPerMinute,
+			"crawler_not_found_per_minute": &protection.CrawlerNotFoundPerMinute,
+			"rate_cooldown_minutes":        &protection.RateCooldownMinutes,
+		} {
 			if f.Has(name) {
 				n, err := number(name)
 				if err != nil {

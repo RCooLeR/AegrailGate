@@ -18,8 +18,12 @@ import (
 	"github.com/jcchavezs/mergefs"
 )
 
-const maxRequestBody = 1 << 20
-const DemoRuleID = 100001
+const (
+	maxRequestBody               = 1 << 20
+	DemoRuleID                   = 100001
+	defaultInspectionConcurrency = 64
+	inspectionWaitTimeout        = 50 * time.Millisecond
+)
 
 // Coraza joins include names with OS separators; embedded fs paths use slashes.
 type ruleFS struct{ fs.FS }
@@ -94,7 +98,7 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 	if demo {
 		eligible[DemoRuleID] = true
 	}
-	e := &corazaEngine{base: base, scoped: scopes, mode: p.Mode, active: make(chan struct{}, 8), detectors: eligible}
+	e := &corazaEngine{base: base, scoped: scopes, mode: p.Mode, active: make(chan struct{}, defaultInspectionConcurrency), detectors: eligible}
 	return e, nil
 }
 
@@ -103,20 +107,6 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 	r.Header.Set("X-Request-ID", requestID)
 	r.Header.Del("X-AegrailGate-Internal-Scope")
 	w.Header().Set("X-Request-ID", requestID)
-	acquired := false
-	select {
-	case e.active <- struct{}{}:
-		acquired = true
-		defer func() {
-			if acquired {
-				<-e.active
-			}
-		}()
-	default:
-		emit(Event{Time: time.Now().UTC(), SiteID: siteID, Route: "site", Action: "rejected", RequestID: requestID})
-		http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
-		return
-	}
 	route := "site"
 	waf := e.base
 	scope := e.scoped[r.Method+" "+r.URL.EscapedPath()]
@@ -127,7 +117,7 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 		emit(Event{Time: time.Now().UTC(), SiteID: siteID, Route: route, RuleID: id, Action: action, RequestID: requestID})
 	}
 	reject := func(code int) { event(0, "rejected"); http.Error(w, http.StatusText(code), code) }
-	if r.Method == http.MethodConnect || r.ProtoMajor < 1 || r.ProtoMajor > 2 || r.Header.Get("Upgrade") != "" || r.Header.Get("Content-Encoding") != "" || len(r.Trailer) > 0 {
+	if r.Method == http.MethodConnect || r.ProtoMajor < 1 || r.ProtoMajor > 3 || r.Header.Get("Upgrade") != "" || r.Header.Get("Content-Encoding") != "" || len(r.Trailer) > 0 {
 		reject(http.StatusUnsupportedMediaType)
 		return
 	}
@@ -135,6 +125,8 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 		reject(http.StatusRequestEntityTooLarge)
 		return
 	}
+	// Read the bounded body before acquiring a Coraza inspection slot so slow
+	// clients cannot starve inspection concurrency for other visitors.
 	var body []byte
 	if r.Body != nil && r.Body != http.NoBody {
 		rc := http.NewResponseController(w)
@@ -157,6 +149,32 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
+	acquired := false
+	select {
+	case e.active <- struct{}{}:
+		acquired = true
+	default:
+		timer := time.NewTimer(inspectionWaitTimeout)
+		select {
+		case e.active <- struct{}{}:
+			timer.Stop()
+			acquired = true
+		case <-timer.C:
+			emit(Event{Time: time.Now().UTC(), SiteID: siteID, Route: "site", Action: "rejected", RequestID: requestID})
+			http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+			return
+		case <-r.Context().Done():
+			timer.Stop()
+			emit(Event{Time: time.Now().UTC(), SiteID: siteID, Route: "site", Action: "rejected", RequestID: requestID})
+			http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	defer func() {
+		if acquired {
+			<-e.active
+		}
+	}()
 	tx := waf.NewTransaction()
 	defer func() {
 		if tx != nil {

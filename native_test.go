@@ -108,8 +108,8 @@ func TestNativeTelemetryOrderAndPrivacy(t *testing.T) {
 		}
 		h := s.traffic("demo")[0]
 		e := s.view("demo").Sites[0].Events[0]
-		if h.Action != "blocked" || h.RuleID != 1200006 || h.Class != "crawler" || h.Route != "/wp-login.php" || h.IP != "192.0.2.1" || e.Route != h.Route || e.Action != h.Action {
-			t.Fatal("native telemetry lost sanitized decision or request correlation")
+		if h.Action != "blocked" || h.RuleID != 1200006 || h.Class != "crawler" || h.Route != "/wp-login.php" || h.IP != "192.0.2.1" || h.UserAgent != "private-crawler" || e.Route != h.Route || e.Action != h.Action {
+			t.Fatal("native telemetry lost sanitized decision, user agent, or request correlation")
 		}
 	}
 	s.NativeHit("demo", "private-invalid-id", "192.0.2.1", "GET", 404, true)

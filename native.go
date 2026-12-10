@@ -8,8 +8,8 @@ import (
 )
 
 type nativeLabel struct {
-	route, class, target string
-	expires              time.Time
+	route, class, target, userAgent string
+	expires                         time.Time
 }
 
 // NativeControl runs Gate's ordinary per-site traffic controls for a trusted
@@ -21,7 +21,7 @@ func (s *Store) NativeControl(site, requestID string, p *Protection, r *http.Req
 		return guardCapacityRule, http.StatusServiceUnavailable
 	}
 	if !after && validNativeID(requestID) {
-		label := nativeLabel{route: trafficRoute(r, p), class: trafficClass(r), expires: time.Now().Add(time.Minute)}
+		label := nativeLabel{route: trafficRoute(r, p), class: trafficClass(r), userAgent: sanitizeHitUserAgent(r.UserAgent()), expires: time.Now().Add(time.Minute)}
 		if state.captureTargets.Load() {
 			label.target = liveRequestTarget(r.URL, p)
 		}
@@ -109,7 +109,7 @@ func (s *Store) NativeHit(site, id, peer, method string, status int, upstream bo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if label, ok := state.nativeLabels[id]; ok {
-		h.Route, h.Class, h.Target = label.route, label.class, label.target
+		h.Route, h.Class, h.Target, h.UserAgent = label.route, label.class, label.target, label.userAgent
 		delete(state.nativeLabels, id)
 	}
 	for i := range state.events {

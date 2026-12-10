@@ -223,6 +223,41 @@ func TestRequestHistoryRejectsCorruptDataAndSurfacesWriteFailure(t *testing.T) {
 	}
 }
 
+func TestRequestHistoryToleratesMinorNTPClockSkew(t *testing.T) {
+	base := t.TempDir()
+	s, err := OpenDemo(filepath.Join(base, "policy.json"), []string{"one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(base, "history")
+	if err := s.EnableRequestHistory("one", directory); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, s.sites["one"].requestHistory.name)
+	if err := s.CloseRequestHistory(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	first := requestHistoryRow{Hit: historyTestHit(3)}
+	first.Time = now.Add(-10 * time.Second)
+	second := requestHistoryRow{Hit: historyTestHit(4)}
+	second.Time = now.Add(-20 * time.Second)
+	skewed, err := json.Marshal(requestHistoryFile{1, "one", []requestHistoryRow{first, second}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, skewed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnableRequestHistory("one", directory); err != nil {
+		t.Fatalf("minor NTP clock skew failed EnableRequestHistory: %v", err)
+	}
+	t.Cleanup(func() { _ = s.CloseRequestHistory() })
+	if hits := s.traffic("one"); len(hits) != 2 {
+		t.Fatalf("restored skewed history count = %d, want 2", len(hits))
+	}
+}
+
 func historyTestHit(i int) Hit {
 	return Hit{SiteID: "one", Route: "Site page", Target: "/catalog?colour=green", Method: "GET", IP: "192.0.2.4", Class: "other", Action: "allowed", Status: 200, RequestID: fmt.Sprintf("%032x", i)}
 }

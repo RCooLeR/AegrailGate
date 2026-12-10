@@ -40,6 +40,7 @@
         "reset_attempts": {"type":"integer","minimum":0,"maximum":100},
         "window_minutes": {"type":"integer","minimum":1,"maximum":1440},
         "lockout_minutes": {"type":"integer","minimum":1,"maximum":10080},
+        "rate_cooldown_minutes": {"type":"integer","minimum":0,"maximum":10080},
         "wordpress_probes": {"type":"boolean"},
         "allow_ips": {"$ref":"#/$defs/networks"}, "block_ips": {"$ref":"#/$defs/networks"},
         "login_paths": {"$ref":"#/$defs/paths"}, "reset_paths": {"$ref":"#/$defs/paths"},

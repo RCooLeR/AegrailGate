@@ -5,7 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/http"
+	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -132,6 +135,49 @@ func peerIP(remote string) string {
 	return ""
 }
 
+func withTrustedProxyRemoteAddr(r *http.Request, trusted []netip.Prefix) *http.Request {
+	peer, ok := controlPeer(r.RemoteAddr)
+	if !ok || !matchesTrustedProxy(peer, trusted) {
+		return r
+	}
+	var hops []netip.Addr
+	for _, value := range r.Header.Values("X-Forwarded-For") {
+		for part := range strings.SplitSeq(value, ",") {
+			trimmed := strings.Trim(strings.TrimSpace(part), "[]")
+			if trimmed == "" {
+				continue
+			}
+			addr, err := netip.ParseAddr(trimmed)
+			if err != nil || addr.Zone() != "" {
+				return r
+			}
+			hops = append(hops, addr.Unmap())
+		}
+	}
+	if len(hops) == 0 {
+		return r
+	}
+	client := hops[0]
+	for i := len(hops) - 1; i >= 0; i-- {
+		if !matchesTrustedProxy(hops[i], trusted) {
+			client = hops[i]
+			break
+		}
+	}
+	cloned := r.Clone(r.Context())
+	cloned.RemoteAddr = net.JoinHostPort(client.String(), "0")
+	return cloned
+}
+
+func matchesTrustedProxy(addr netip.Addr, trusted []netip.Prefix) bool {
+	for _, prefix := range trusted {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
 func sanitizeHitUserAgent(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -193,6 +239,15 @@ func (s *Store) inspect(id string, site *siteState, active engine, policy Policy
 			}
 			emit(Event{SiteID: id, RuleID: rule, Route: label, RequestID: requestID, Action: action})
 			if action == "blocked" {
+				if code == http.StatusTooManyRequests {
+					cooldown := settings.LockoutMinutes
+					if rule == requestRateRule && settings.RateCooldownMinutes > 0 {
+						cooldown = settings.RateCooldownMinutes
+					}
+					if cooldown > 0 {
+						out.Header().Set("Retry-After", strconv.Itoa(cooldown*60))
+					}
+				}
 				http.Error(out, http.StatusText(code), code)
 				return
 			}

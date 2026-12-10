@@ -227,13 +227,15 @@ func (h *requestHistory) load(now time.Time) ([]requestHistoryRow, error) {
 	if decodeStrict(reader, &snapshot) != nil || reader.N == 0 || snapshot.SchemaVersion != 1 || snapshot.SiteID != h.id || len(snapshot.Rows) > maxHits {
 		return nil, errHistoryData
 	}
-	var last time.Time
+	const maxHistoryClockSkew = 5 * time.Minute
+	maxAllowedTime := now.Add(maxHistoryClockSkew)
 	for _, row := range snapshot.Rows {
-		if row.Time.Before(last) || row.Time.After(now) || !validHistoryRow(row, h.id) {
+		if row.Time.After(maxAllowedTime) || !validHistoryRow(row, h.id) {
 			return nil, errHistoryData
 		}
-		last = row.Time
 	}
+	// Tolerate small NTP backward steps that occurred while rows were recorded.
+	slices.SortStableFunc(snapshot.Rows, func(a, b requestHistoryRow) int { return a.Time.Compare(b.Time) })
 	cutoff := now.Add(-eventTTL)
 	first := 0
 	for first < len(snapshot.Rows) && !snapshot.Rows[first].Time.After(cutoff) {

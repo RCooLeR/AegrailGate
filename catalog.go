@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -99,14 +100,37 @@ var installedCatalog = sync.OnceValue(func() []RuleInfo {
 			result = append(result, r)
 		}
 	}
-	addFile(corazaconf.FS, "@coraza.conf-recommended", "Coraza 3.8.1")
-	addFile(coreruleset.FS, "@crs-setup.conf.example", "OWASP CRS 4.31.0")
+	corazaLabel, crsLabel := installedBundleLabels()
+	addFile(corazaconf.FS, "@coraza.conf-recommended", corazaLabel)
+	addFile(coreruleset.FS, "@crs-setup.conf.example", crsLabel)
 	files, _ := fs.Glob(coreruleset.FS, "@owasp_crs/*.conf")
 	for _, name := range files {
-		addFile(coreruleset.FS, name, "OWASP CRS 4.31.0")
+		addFile(coreruleset.FS, name, crsLabel)
 	}
 	return result
 })
+
+func installedBundleLabels() (string, string) {
+	corazaLabel, crsLabel := "Coraza", "OWASP CRS"
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return corazaLabel, crsLabel
+	}
+	for _, dep := range info.Deps {
+		ver := strings.TrimPrefix(dep.Version, "v")
+		switch dep.Path {
+		case "github.com/corazawaf/coraza/v3":
+			if ver != "" {
+				corazaLabel = "Coraza " + ver
+			}
+		case "github.com/corazawaf/coraza-coreruleset/crs/v4":
+			if ver != "" {
+				crsLabel = "OWASP CRS " + ver
+			}
+		}
+	}
+	return corazaLabel, crsLabel
+}
 
 func ruleCatalog(p Policy, demo, native bool) []RuleInfo {
 	result := append([]RuleInfo(nil), installedCatalog()...)

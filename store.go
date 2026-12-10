@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,7 +50,26 @@ type Store struct {
 	requestHistoryEdits sync.Mutex
 	mu                  sync.RWMutex // Protects publication and event buffers, never disk I/O.
 	sites               map[string]*siteState
+	trustedProxies      []netip.Prefix
 	native              NativeRuntime
+}
+
+// SetTrustedProxies configures proxy CIDRs whose X-Forwarded-For chains are
+// walked right-to-left in Store.Middleware to recover the real client IP for
+// embedded deployments behind reverse proxies.
+func (s *Store) SetTrustedProxies(prefixes []string) error {
+	parsed := make([]netip.Prefix, 0, len(prefixes))
+	for _, raw := range prefixes {
+		prefix, ok := controlPrefix(raw)
+		if !ok {
+			return fmt.Errorf("invalid trusted proxy prefix %q", raw)
+		}
+		parsed = append(parsed, prefix)
+	}
+	s.mu.Lock()
+	s.trustedProxies = parsed
+	s.mu.Unlock()
+	return nil
 }
 
 // NativeRuntime activates and verifies a policy inside the serving Nginx worker.
@@ -226,7 +246,11 @@ func (s *Store) Middleware(siteID string, next http.Handler) http.Handler {
 		}
 		active := site.engine
 		policy := site.history[len(site.history)-1].Policy
+		trusted := s.trustedProxies
 		s.mu.RUnlock()
+		if len(trusted) > 0 {
+			r = withTrustedProxyRemoteAddr(r, trusted)
+		}
 		s.inspect(siteID, site, active, policy, next, w, r)
 	})
 }

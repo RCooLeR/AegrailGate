@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -360,5 +361,49 @@ func TestControlIPv6AndMappedAddresses(t *testing.T) {
 	rule, status, label := g.before(p, r)
 	if rule != guardCapacityRule || status != 503 || strings.Contains(label, "invalid-peer") {
 		t.Fatal("invalid socket peer was accepted or exposed")
+	}
+}
+
+func TestRateCooldownMinutesAndCaseInsensitiveRestRoute(t *testing.T) {
+	g, now := controlTestGuard()
+	p := effectiveProtection(nil)
+	p.RequestsPerMinute = 1
+	p.LockoutMinutes = 30
+	p.RateCooldownMinutes = 2
+	r := controlRequest("GET", "/catalog", "192.0.2.80")
+	controlWant(t, g, p, r, 0, 0, "site")
+	controlWant(t, g, p, r, requestRateRule, 429, "rate-limit")
+	*now = now.Add(2 * time.Minute)
+	controlWant(t, g, p, r, 0, 0, "site")
+
+	probe := controlRequest("GET", "/?REST_ROUTE=/wp/v2/users", "192.0.2.81")
+	controlWant(t, g, p, probe, wordpressProbeRule, 403, "wordpress-probe")
+}
+
+func TestEmbeddedStoreTrustedProxiesRightmostUntrustedHop(t *testing.T) {
+	s, err := OpenDemo(filepath.Join(t.TempDir(), "policy.json"), []string{"one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTrustedProxies([]string{"172.18.0.0/16", "10.0.0.0/8"}); err != nil {
+		t.Fatal(err)
+	}
+	p := effectiveProtection(nil)
+	p.BlockIPs = []string{"203.0.113.9"}
+	if err := s.change("one", 1, "apply", Policy{SchemaVersion: 2, Mode: "enforce", Protection: &p}); err != nil {
+		t.Fatal(err)
+	}
+	handler := s.Middleware("one", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Spoofed leftmost XFF must not bypass a block on the rightmost untrusted hop.
+	req := httptest.NewRequest(http.MethodGet, "/catalog", nil)
+	req.RemoteAddr = "172.18.0.2:44321"
+	req.Header.Set("X-Forwarded-For", "198.51.100.1, 203.0.113.9, 10.0.0.5")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("blocked client behind trusted proxy got %d, want 403", rec.Code)
 	}
 }
