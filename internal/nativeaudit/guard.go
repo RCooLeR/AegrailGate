@@ -108,15 +108,37 @@ func (g guardOperator) Evaluate(tx plugintypes.TransactionState, id string) bool
 		return false
 	}
 	status, err := strconv.Atoi(origins[0])
+	if len(origins) == 1 && len(origins[0]) == 3 && err == nil && status >= 100 && status < 200 {
+		// Interim 1xx responses (such as 103 Early Hints) are not terminal outcomes.
+		return false
+	}
 	if len(origins) != 1 || len(origins[0]) != 3 || err != nil || status < 200 || status > 599 {
-		missedGuardFeedback.Store(true)
+		tripGuardFeedback()
 		return false
 	}
 	response, err := g.exchange(guardRequest(vars, g.key, g.phase, id, status))
 	if err != nil || response != (GuardResponse{}) {
-		missedGuardFeedback.Store(true)
+		tripGuardFeedback()
 	}
 	return false
+}
+
+var notifyGuardDegraded = sendGuardDegradedDatagram
+
+func tripGuardFeedback() {
+	if missedGuardFeedback.CompareAndSwap(false, true) && notifyGuardDegraded != nil {
+		notifyGuardDegraded()
+	}
+}
+
+func sendGuardDegradedDatagram() {
+	conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: socketPath, Net: "unixgram"})
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Millisecond))
+	_, _ = conn.Write([]byte("guard-degraded"))
 }
 
 func markGuardUnavailable(vars plugintypes.TransactionVariables) {
@@ -156,6 +178,27 @@ func exchangeGuard(req GuardRequest) (GuardResponse, error) {
 	if len(req.URI) > 8192 || len(req.Agent) > 8192 || len(req.Method) > 256 || len(req.IP) > 128 {
 		return GuardResponse{}, errors.New("Gate guard request exceeds field limit")
 	}
+	attempts := 1
+	if req.Phase == "after" {
+		// Retry phase-5 feedback once on transient socket contention before
+		// asking the supervisor to replace this worker.
+		attempts = 2
+	}
+	var lastErr error
+	for attempt := range attempts {
+		resp, err := exchangeGuardOnce(req)
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+		if attempt+1 < attempts {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	return GuardResponse{}, lastErr
+}
+
+func exchangeGuardOnce(req GuardRequest) (GuardResponse, error) {
 	deadline := time.Now().Add(guardDeadline)
 	dialer := net.Dialer{Deadline: deadline}
 	conn, err := dialer.Dial("unix", GuardSocketPath)

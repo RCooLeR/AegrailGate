@@ -89,4 +89,6 @@ COPY --from=helper-build /usr/local/bin/aegrail-nginx /usr/local/bin/
 COPY --from=helper-build /etc/aegrail-gate/rules /etc/aegrail-gate/rules
 COPY native/nginx/nginx.conf native/nginx/protected-site.conf native/nginx/protected-proxy.conf /etc/nginx/
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/bin/sh", "-c", "test -s /tmp/aegrail-nginx.pid && kill -0 $(cat /tmp/aegrail-nginx.pid)"]
 CMD ["/usr/local/bin/aegrail-nginx", "serve", "-site", "localhost"]

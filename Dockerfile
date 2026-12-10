@@ -12,4 +12,6 @@ COPY --from=build /aegrail-gate /usr/local/bin/aegrail-gate
 COPY licenses /usr/share/licenses/aegrail-gate
 USER 10001:10001
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["nc", "-z", "127.0.0.1", "8080"]
 ENTRYPOINT ["/usr/local/bin/aegrail-gate"]

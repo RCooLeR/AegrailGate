@@ -37,14 +37,16 @@ type generation struct {
 }
 
 type Runtime struct {
-	Demo     bool
-	Site     string
-	store    atomic.Pointer[gate.Store]
-	mu       sync.Mutex
-	current  *generation
-	master   *exec.Cmd
-	done     chan struct{}
-	policies sync.Map // Workers in a graceful reload can still use their previous revision.
+	Demo        bool
+	LocalAdmin  bool
+	Site        string
+	store       atomic.Pointer[gate.Store]
+	mu          sync.Mutex
+	current     *generation
+	master      *exec.Cmd
+	done        chan struct{}
+	lastRecover time.Time
+	policies    sync.Map // Workers in a graceful reload can still use their previous revision.
 }
 
 func (m *Runtime) Attach(store *gate.Store) { m.store.Store(store) }
@@ -75,10 +77,13 @@ func (m *Runtime) stage(rev gate.Revision) (*generation, error) {
 	var nonce [16]byte
 	rand.Read(nonce[:])
 	g := &generation{dir: dir, revision: rev.Version, challenge: fmt.Sprintf("%x", nonce)}
-	worker := fmt.Sprintf("coraza on;\ncoraza_rules_file %s/rules.conf;\nadd_header X-Aegrail-Revision %d always;\nadd_header X-Aegrail-Worker $pid always;\nadd_header X-Request-ID $request_id always;\nadd_header X-Aegrail-Origin-Status $upstream_status always;\n", dir, rev.Version)
-	// This rule exists only on the private probe server. It proves worker-side
-	// Coraza initialization, including in detect-only mode for the public site.
-	probe := fmt.Sprintf("coraza_rules 'SecRule REQUEST_HEADERS:X-Aegrail-Probe \"@streq %s\" \"id:1199999,phase:1,t:none,deny,status:418,nolog,noauditlog\"';\n", g.challenge)
+	worker := fmt.Sprintf("coraza on;\ncoraza_rules_file %s/rules.conf;\nadd_header X-Request-ID $request_id always;\nadd_header X-Aegrail-Origin-Status $upstream_status always;\n", dir)
+	if m.LocalAdmin || m.Demo {
+		worker += fmt.Sprintf("add_header X-Aegrail-Revision %d always;\n", rev.Version)
+	}
+	// Probe headers and challenge exist only on the private 127.0.0.1:8081 server
+	// so worker PID and production revision headers never leak to public clients.
+	probe := fmt.Sprintf("add_header X-Aegrail-Revision %d always;\nadd_header X-Aegrail-Worker $pid always;\ncoraza_rules 'SecRule REQUEST_HEADERS:X-Aegrail-Probe \"@streq %s\" \"id:1199999,phase:1,t:none,deny,status:418,nolog,noauditlog\"';\n", rev.Version, g.challenge)
 	for name, data := range map[string][]byte{"rules.conf": rules, "worker.conf": []byte(worker), "probe.conf": []byte(probe), "sha256": []byte(fmt.Sprintf("%x\n", sha256.Sum256(rules)))} {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
 			g.remove()
@@ -210,6 +215,23 @@ func onlyWorker(master int, claimed string) bool {
 }
 
 func (m *Runtime) Done() <-chan struct{} { return m.done }
+
+// recoverDegradedWorker replaces a worker whose phase-5 guard feedback latch
+// tripped, rate-limited so repeated datagrams trigger a single graceful reload.
+func (m *Runtime) recoverDegradedWorker() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.master == nil || m.current == nil {
+		return
+	}
+	now := time.Now()
+	if !m.lastRecover.IsZero() && now.Sub(m.lastRecover) < 5*time.Second {
+		return
+	}
+	m.lastRecover = now
+	_ = m.load(m.current)
+}
+
 func (m *Runtime) Stop() {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -99,3 +99,63 @@ SecRule UNIQUE_ID "@fixtureGuardAfter" "id:3,phase:5,pass,nolog"
 		t.Fatalf("request after lost feedback returned %d with %d calls", status, len(calls))
 	}
 }
+
+func TestGuardFeedbackIgnores1xxAndNotifiesDegradedOnce(t *testing.T) {
+	degradedCalls := 0
+	prevNotify := notifyGuardDegraded
+	notifyGuardDegraded = func() { degradedCalls++ }
+	t.Cleanup(func() {
+		notifyGuardDegraded = prevNotify
+		missedGuardFeedback.Store(false)
+	})
+
+	failFeedback := false
+	exchange := func(req GuardRequest) (GuardResponse, error) {
+		if req.Phase == "after" && failFeedback {
+			return GuardResponse{}, errors.New("socket busy")
+		}
+		return GuardResponse{}, nil
+	}
+	plugins.RegisterOperator("fixtureGuard1xxBefore", func(plugintypes.OperatorOptions) (plugintypes.Operator, error) {
+		return guardOperator{key: "test-key", phase: "before", exchange: exchange}, nil
+	})
+	plugins.RegisterOperator("fixtureGuard1xxAfter", func(plugintypes.OperatorOptions) (plugintypes.Operator, error) {
+		return guardOperator{key: "test-key", phase: "after", exchange: exchange}, nil
+	})
+	waf, err := coraza.NewWAF(coraza.NewWAFConfig().WithDirectives(`
+SecRuleEngine On
+SecAuditEngine Off
+SecResponseBodyAccess Off
+SecRule UNIQUE_ID "@fixtureGuard1xxBefore" "id:1,phase:1,pass,nolog"
+SecRule TX:aegrail_guard_failure "@streq 1" "id:2,phase:1,deny,status:503,nolog"
+SecRule UNIQUE_ID "@fixtureGuard1xxAfter" "id:3,phase:5,pass,nolog"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(originStatus string) int {
+		tx := waf.NewTransactionWithID("0123456789abcdef0123456789abcdef")
+		defer func() { _ = tx.Close() }()
+		tx.ProcessConnection("192.0.2.1", 1234, "203.0.113.1", 80)
+		tx.ProcessURI("/", "GET", "HTTP/1.1")
+		if interruption := tx.ProcessRequestHeaders(); interruption != nil {
+			return interruption.Status
+		}
+		tx.AddResponseHeader("X-Aegrail-Origin-Status", originStatus)
+		tx.ProcessResponseHeaders(200, "HTTP/1.1")
+		tx.ProcessLogging()
+		return 0
+	}
+
+	if status := send("103"); status != 0 || missedGuardFeedback.Load() {
+		t.Fatalf("103 Early Hints tripped guard feedback: status=%d latched=%v", status, missedGuardFeedback.Load())
+	}
+	failFeedback = true
+	_ = send("500")
+	if !missedGuardFeedback.Load() || degradedCalls != 1 {
+		t.Fatalf("expected latch and 1 degraded notification, got latched=%v calls=%d", missedGuardFeedback.Load(), degradedCalls)
+	}
+	if status := send("200"); status != 503 || degradedCalls != 1 {
+		t.Fatalf("subsequent request should fail closed without duplicate notify: status=%d calls=%d", status, degradedCalls)
+	}
+}

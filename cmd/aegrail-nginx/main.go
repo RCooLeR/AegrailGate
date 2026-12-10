@@ -104,7 +104,7 @@ func serve(site, origin string, demo, localAdmin bool, historyDir string) (resul
 	defer l.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	runtime := &nginxruntime.Runtime{Demo: demo, Site: site}
+	runtime := &nginxruntime.Runtime{Demo: demo, LocalAdmin: localAdmin, Site: site}
 	if err := runtime.ListenIPC(ctx); err != nil {
 		return err
 	}

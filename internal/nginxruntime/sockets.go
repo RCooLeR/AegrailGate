@@ -74,6 +74,10 @@ func (m *Runtime) ListenIPC(ctx context.Context) error {
 }
 
 func (m *Runtime) observe(line string) {
+	if strings.TrimSpace(line) == "guard-degraded" {
+		go m.recoverDegradedWorker()
+		return
+	}
 	s := m.store.Load()
 	if s == nil {
 		return
@@ -104,8 +108,8 @@ func (m *Runtime) observe(line string) {
 }
 
 func (m *Runtime) serveGuard(l net.Listener) {
-	// Bound simultaneous connections even for a misconfigured local caller.
-	slots := make(chan struct{}, 32)
+	// Bound simultaneous connections while absorbing short bursts before rejecting.
+	slots := make(chan struct{}, 256)
 	for {
 		c, err := l.Accept()
 		if err != nil {
@@ -115,7 +119,14 @@ func (m *Runtime) serveGuard(l net.Listener) {
 		case slots <- struct{}{}:
 			go func() { defer func() { <-slots }(); defer c.Close(); m.handleGuard(c) }()
 		default:
-			c.Close()
+			timer := time.NewTimer(25 * time.Millisecond)
+			select {
+			case slots <- struct{}{}:
+				timer.Stop()
+				go func() { defer func() { <-slots }(); defer c.Close(); m.handleGuard(c) }()
+			case <-timer.C:
+				c.Close()
+			}
 		}
 	}
 }
