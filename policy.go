@@ -20,11 +20,14 @@ type Policy struct {
 	Protection    *Protection `json:"protection,omitempty"`
 }
 
-// Exception skips one detector for one literal path and method.
+// Exception skips one detector (or one parameter/header/cookie target) for a
+// literal path (exact or prefix) and HTTP method.
 type Exception struct {
 	RuleID int    `json:"rule_id"`
 	Route  string `json:"route"`
 	Method string `json:"method"`
+	Match  string `json:"match,omitempty"`
+	Target string `json:"target,omitempty"`
 }
 
 // Revision records a successful activation. A rollback creates a new version.
@@ -52,17 +55,18 @@ type engine interface {
 const (
 	maxSites      = 32
 	maxHistory    = 16
-	maxExceptions = 8
+	maxExceptions = 64
 	maxEvents     = 256
 	eventTTL      = 24 * time.Hour
 )
 
 var (
-	sitePattern  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
-	routePattern = regexp.MustCompile(`^/[A-Za-z0-9/._~-]{0,127}$`)
-	errConflict  = errors.New("active version changed; reload the page")
-	errSite      = errors.New("unknown site")
-	errStorage   = errors.New("could not save policy")
+	sitePattern            = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+	routePattern           = regexp.MustCompile(`^/[A-Za-z0-9/._~-]{0,127}$`)
+	exceptionTargetPattern = regexp.MustCompile(`^(?:ARGS|ARGS_NAMES|ARGS_GET|ARGS_POST|REQUEST_COOKIES|REQUEST_HEADERS):[A-Za-z0-9._-]{1,64}$`)
+	errConflict            = errors.New("active version changed; reload the page")
+	errSite                = errors.New("unknown site")
+	errStorage             = errors.New("could not save policy")
 )
 
 // Validate checks the portable policy fields and the syntax of exact exceptions.
@@ -95,7 +99,7 @@ func (p Policy) Validate() error {
 		return errors.New("select detect-only or enforce")
 	}
 	if len(p.Exceptions) > maxExceptions {
-		return errors.New("at most 8 exceptions are allowed")
+		return errors.New("at most 64 exceptions are allowed")
 	}
 	seen := make(map[Exception]bool, len(p.Exceptions))
 	for _, ex := range p.Exceptions {
@@ -111,10 +115,25 @@ func (p Policy) Validate() error {
 		default:
 			return errors.New("unsupported exception method")
 		}
-		if seen[ex] {
+		switch ex.Match {
+		case "", "exact", "prefix":
+		default:
+			return errors.New("exception match must be exact or prefix")
+		}
+		if ex.Target != "" && !exceptionTargetPattern.MatchString(ex.Target) {
+			return errors.New("invalid exception target; use ARGS:<name>, REQUEST_COOKIES:<name>, or REQUEST_HEADERS:<name>")
+		}
+		if p.SchemaVersion == 1 && (ex.Match != "" || ex.Target != "") {
+			return errors.New("prefix and target exceptions require policy schema version 2")
+		}
+		normalizedEx := ex
+		if normalizedEx.Match == "exact" {
+			normalizedEx.Match = ""
+		}
+		if seen[normalizedEx] {
 			return errors.New("duplicate exception")
 		}
-		seen[ex] = true
+		seen[normalizedEx] = true
 	}
 	return nil
 }

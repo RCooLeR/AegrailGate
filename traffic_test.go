@@ -13,7 +13,7 @@ import (
 
 func TestLegacyFileUpgradeAndRollback(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "sites.json")
-	prior := Policy{SchemaVersion: 1, Mode: "enforce", Exceptions: []Exception{{DemoRuleID, "/post", "POST"}}}
+	prior := Policy{SchemaVersion: 1, Mode: "enforce", Exceptions: []Exception{{RuleID: DemoRuleID, Route: "/post", Method: "POST"}}}
 	data, err := json.Marshal(policyFile{1, map[string][]Revision{"press": {{7, time.Now().UTC(), "apply", prior}}}})
 	if err != nil {
 		t.Fatal(err)

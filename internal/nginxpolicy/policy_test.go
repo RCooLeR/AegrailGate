@@ -45,7 +45,7 @@ func TestNativePolicy(t *testing.T) {
 		{name: "detect-only CRS verdict", mode: "detect-only", level: 4, header: "X-Format", value: "Hello!", matched: 920274},
 		{name: "detect-only guard failure", mode: "detect-only", txID: "invalid-request-id", matched: 1200007, status: 503},
 		{name: "detect-only parser guard", mode: "detect-only", header: "Content-Type", value: "application/json", matched: 200002, status: 400},
-		{name: "detect-only unsupported content encoding", mode: "detect-only", header: "Content-Encoding", value: "identity", matched: 1100011, status: 415},
+		{name: "detect-only unsupported content encoding", mode: "detect-only", header: "Content-Encoding", value: "identity", matched: 1190002, status: 415},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			policy := gate.Policy{

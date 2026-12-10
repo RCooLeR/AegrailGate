@@ -68,8 +68,8 @@ SecRequestBodyLimit 1048576
 SecRequestBodyInMemoryLimit 1048576
 SecRequestBodyLimitAction Reject
 SecResponseBodyAccess Off
-SecRule REQUEST_METHOD "@streq CONNECT" "id:1100010,phase:1,t:none,deny,status:415,nolog,auditlog"
-SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS:Trailer "@rx .+" "id:1100011,phase:1,t:none,deny,status:415,nolog,auditlog"
+SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:415,nolog,auditlog"
+SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS:Trailer "@rx .+" "id:1190002,phase:1,t:none,deny,status:415,nolog,auditlog"
 `)
 	modeAction := "pass"
 	if p.Mode == "enforce" {
@@ -80,9 +80,20 @@ SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS
 	blockingLevel := max(1, p.ParanoiaLevel)
 	fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4'\"\n", blockingLevel)
 	for index, exception := range p.Exceptions {
-		// The raw URI must start with the literal configured path. Only its query can follow.
 		fmt.Fprintf(&config, "SecRule REQUEST_METHOD \"@streq %s\" \"id:%d,phase:1,pass,t:none,nolog,chain\"\n", exception.Method, 1100001+index)
-		fmt.Fprintf(&config, "    SecRule REQUEST_URI_RAW \"@rx ^%s(?:[?].*)?$\" \"t:none,ctl:ruleRemoveById=%d\"\n", regexp.QuoteMeta(exception.Route), exception.RuleID)
+		uriPattern := fmt.Sprintf("^%s(?:[?].*)?$", regexp.QuoteMeta(exception.Route))
+		if exception.Match == "prefix" {
+			if exception.Route == "/" {
+				uriPattern = "^/"
+			} else {
+				uriPattern = fmt.Sprintf("^%s(?:/|[?]|$)", regexp.QuoteMeta(strings.TrimSuffix(exception.Route, "/")))
+			}
+		}
+		ctl := fmt.Sprintf("ctl:ruleRemoveById=%d", exception.RuleID)
+		if exception.Target != "" {
+			ctl = fmt.Sprintf("ctl:ruleRemoveTargetById=%d;%s", exception.RuleID, exception.Target)
+		}
+		fmt.Fprintf(&config, "    SecRule REQUEST_URI_RAW \"@rx %s\" \"t:none,%s\"\n", uriPattern, ctl)
 	}
 	// Include only the request rules, in the pinned order. A file added to the
 	// bundle directory later must not become active configuration.
@@ -116,7 +127,7 @@ SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS
 }
 
 func renderGuard(config *strings.Builder, key string, enforce bool) {
-	fmt.Fprintf(config, "SecRule UNIQUE_ID \"@aegrailBefore %s\" \"id:1100012,phase:1,t:none,pass,nolog,noauditlog\"\n", key)
+	fmt.Fprintf(config, "SecRule UNIQUE_ID \"@aegrailBefore %s\" \"id:1190003,phase:1,t:none,pass,nolog,noauditlog\"\n", key)
 	for index, status := range []int{403, 429, 429, 429, 429, 403, 503} {
 		id := 1200001 + index
 		action := "pass"
@@ -127,6 +138,6 @@ func renderGuard(config *strings.Builder, key string, enforce bool) {
 	}
 	// In detect-only, a normal guard decision is logged without blocking. An
 	// unavailable guard instead records rule 1200007 and rejects the request.
-	config.WriteString("SecRule TX:aegrail_guard_failure \"@streq 1\" \"id:1100013,phase:1,t:none,deny,status:503,nolog,noauditlog\"\n")
-	fmt.Fprintf(config, "SecRule UNIQUE_ID \"@aegrailAfter %s\" \"id:1100014,phase:5,t:none,pass,nolog,noauditlog\"\n", key)
+	config.WriteString("SecRule TX:aegrail_guard_failure \"@streq 1\" \"id:1190004,phase:1,t:none,deny,status:503,nolog,noauditlog\"\n")
+	fmt.Fprintf(config, "SecRule UNIQUE_ID \"@aegrailAfter %s\" \"id:1190005,phase:5,t:none,pass,nolog,noauditlog\"\n", key)
 }

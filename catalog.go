@@ -166,20 +166,24 @@ func ruleCatalog(p Policy, demo, native bool) []RuleInfo {
 	if !native {
 		scopes := map[string]bool{}
 		for _, ex := range p.Exceptions {
-			scopes[ex.Method+" "+ex.Route] = true
+			matchKind := ex.Match
+			if matchKind == "" {
+				matchKind = "exact"
+			}
+			scopes[ex.Method+" "+matchKind+" "+ex.Route] = true
 		}
 		exceptionCount = len(scopes)
 	}
 	for i := 1; i <= exceptionCount; i++ {
-		result = append(result, RuleInfo{ID: 1100000 + i, Category: "Exceptions", Description: "Exact path and method detector exception", Status: "internal", Source: "AegrailGate"})
+		result = append(result, RuleInfo{ID: 1100000 + i, Category: "Exceptions", Description: "Scoped path and method detector exception", Status: "internal", Source: "AegrailGate"})
 	}
 	if native {
 		result = append(result,
-			RuleInfo{ID: 1100010, Category: "Native request guards", Description: "Reject CONNECT requests", Status: "internal", Source: "AegrailGate"},
-			RuleInfo{ID: 1100011, Category: "Native request guards", Description: "Reject encoded bodies, upgrades and trailer declarations", Status: "internal", Source: "AegrailGate"},
-			RuleInfo{ID: 1100012, Category: "Native traffic controls", Description: "Check admission with the local traffic guard", Status: "internal", Source: "AegrailGate"},
-			RuleInfo{ID: 1100013, Category: "Native traffic controls", Description: "Reject requests when the local traffic guard is unavailable", Status: "internal", Source: "AegrailGate"},
-			RuleInfo{ID: 1100014, Category: "Native traffic controls", Description: "Report the trusted backend status to the local traffic guard", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1190001, Category: "Native request guards", Description: "Reject CONNECT requests", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1190002, Category: "Native request guards", Description: "Reject encoded bodies, upgrades and trailer declarations", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1190003, Category: "Native traffic controls", Description: "Check admission with the local traffic guard", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1190004, Category: "Native traffic controls", Description: "Reject requests when the local traffic guard is unavailable", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1190005, Category: "Native traffic controls", Description: "Report the trusted backend status to the local traffic guard", Status: "internal", Source: "AegrailGate"},
 		)
 	}
 	if demo {

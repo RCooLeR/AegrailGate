@@ -66,7 +66,7 @@ func TestAdminPartialFormsPreservePolicy(t *testing.T) {
 	policy.Mode = "enforce"
 	policy.SchemaVersion = 2
 	policy.ParanoiaLevel = 2
-	policy.Exceptions = []Exception{{DemoRuleID, "/retained", "GET"}}
+	policy.Exceptions = []Exception{{RuleID: DemoRuleID, Route: "/retained", Method: "GET"}}
 	policy.DisabledRules = []int{941100}
 	initial := s.view("one").Sites[0].Active.Version
 	if err := s.change("one", initial, "apply", policy); err != nil {

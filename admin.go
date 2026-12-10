@@ -39,6 +39,7 @@ type siteView struct {
 	Traffic []Hit            `json:"traffic"`
 	Blocks  []TemporaryBlock `json:"blocks"`
 	Catalog []RuleInfo       `json:"catalog,omitempty"`
+	Advisor *AdvisorReport   `json:"advisor,omitempty"`
 }
 type adminView struct {
 	Sites []siteView `json:"sites"`
@@ -138,6 +139,7 @@ type panelView struct {
 	Deployment                                                                   Deployment
 	Versions                                                                     []adminSetting
 	Native                                                                       bool
+	Advisor                                                                      AdvisorReport
 }
 
 // Admin serves the shared control panel. Adapters must authenticate, authorize
@@ -236,6 +238,8 @@ func (s *Store) Admin(scope string) http.Handler {
 			for i := range v.Sites {
 				v.Sites[i].Traffic, v.Sites[i].Blocks = s.traffic(v.Sites[i].ID), s.blocks(v.Sites[i].ID)
 				v.Sites[i].Catalog = ruleCatalog(v.Sites[i].Active.Policy, s.demo, native)
+				adv := buildAdvisorReport(v.Sites[i].Active.Policy, v.Sites[i].Traffic, v.Sites[i].Events, v.Sites[i].Catalog, time.Now().UTC())
+				v.Sites[i].Advisor = &adv
 			}
 			w.Header().Set("Content-Type", "application/json")
 			if r.Method != http.MethodHead {
@@ -383,6 +387,7 @@ func (s *Store) makePanel(v adminView, current siteView, draft Policy, r *http.R
 		data.Traffic = append(data.Traffic, trafficRow{Hit: hit, RuleIDs: slices.Compact(ids)})
 	}
 	data.Blocks = s.blocks(current.ID)
+	data.Advisor = buildAdvisorReport(current.Active.Policy, hits, current.Events, allRules, time.Now().UTC())
 	if data.Tab == "traffic" {
 		data.TrafficCapture = s.sites[current.ID].captureTargets.Load()
 		data.TrafficHistoryError = s.RequestHistoryError(current.ID) != nil
@@ -423,6 +428,22 @@ func (s *Store) mergeAdminForm(active Policy, f url.Values) (Policy, string, err
 			action = "apply"
 		case "enforce":
 			p.Mode = "enforce"
+			action = "apply"
+		case "exclude-advisor":
+			id, err := number("rule_id")
+			if err != nil {
+				return fail(err)
+			}
+			ex := Exception{
+				RuleID: id,
+				Route:  strings.TrimSpace(f.Get("route")),
+				Method: strings.ToUpper(strings.TrimSpace(f.Get("method"))),
+				Match:  strings.TrimSpace(f.Get("match")),
+				Target: strings.TrimSpace(f.Get("target")),
+			}
+			if !slices.Contains(p.Exceptions, ex) {
+				p.Exceptions = append(p.Exceptions, ex)
+			}
 			action = "apply"
 		case "rollback":
 			return p, action, nil
@@ -589,6 +610,7 @@ func formLines(text string) []string {
 }
 func formExceptions(f url.Values) ([]Exception, error) {
 	ids, routes, methods := f["rule_id"], f["route"], f["method"]
+	matches, targets := f["match"], f["target"]
 	if len(ids) != len(routes) || len(routes) != len(methods) || len(ids) > maxExceptions+1 {
 		return nil, errors.New("invalid exception rows")
 	}
@@ -601,7 +623,14 @@ func formExceptions(f url.Values) ([]Exception, error) {
 		if err != nil {
 			return nil, errors.New("invalid exception rule ID")
 		}
-		result = append(result, Exception{number, routes[i], methods[i]})
+		ex := Exception{RuleID: number, Route: routes[i], Method: methods[i]}
+		if i < len(matches) {
+			ex.Match = strings.TrimSpace(matches[i])
+		}
+		if i < len(targets) {
+			ex.Target = strings.TrimSpace(targets[i])
+		}
+		result = append(result, ex)
 	}
 	return result, nil
 }

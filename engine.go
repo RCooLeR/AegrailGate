@@ -35,9 +35,17 @@ func (f ruleFS) ReadFile(name string) ([]byte, error) {
 	return fs.ReadFile(f.FS, strings.ReplaceAll(name, `\`, "/"))
 }
 
+type exceptionScope struct {
+	index  int
+	method string
+	route  string
+	prefix bool
+}
+
 type corazaEngine struct {
 	base      coraza.WAF
-	scoped    map[string]int
+	exact     map[string]int
+	prefixes  []exceptionScope
 	mode      string
 	active    chan struct{}
 	detectors map[int]bool
@@ -60,27 +68,46 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 			return nil, fmt.Errorf("rule cannot be disabled")
 		}
 	}
-	groups := map[string][]int{}
+	type scopeKey struct {
+		method string
+		route  string
+		prefix bool
+	}
+	groups := map[scopeKey][]Exception{}
+	var order []scopeKey
 	for _, ex := range p.Exceptions {
 		// Never remove CRS setup, anomaly evaluation, or inbound blocking rules.
 		if !eligible[ex.RuleID] && !(demo && ex.RuleID == DemoRuleID) {
 			return nil, fmt.Errorf("rule cannot be excluded")
 		}
-		groups[ex.Method+" "+ex.Route] = append(groups[ex.Method+" "+ex.Route], ex.RuleID)
+		k := scopeKey{method: ex.Method, route: ex.Route, prefix: ex.Match == "prefix"}
+		if _, exists := groups[k]; !exists {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], ex)
 	}
-	scopes := map[string]int{}
+	exactScopes := map[string]int{}
+	var prefixScopes []exceptionScope
 	makeWAF := func() (coraza.WAF, error) {
 		directives := "SecRuleEngine On\nSecAuditEngine Off\nSecDebugLogLevel 0\nSecRequestBodyAccess On\nSecRequestBodyLimit 1048576\nSecRequestBodyInMemoryLimit 1048576\nSecRequestBodyLimitAction Reject\nSecResponseBodyAccess Off\n"
 		cfg := coraza.NewWAFConfig().WithRootFS(ruleFS{mergefs.Merge(coreruleset.FS, corazaconf.FS)}).WithDirectivesFromFile("@coraza.conf-recommended").WithDirectives(directives).WithDirectivesFromFile("@crs-setup.conf.example")
 		cfg = cfg.WithDirectives(fmt.Sprintf(`SecAction "id:1100000,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d'"`, level, level))
-		for key, ids := range groups {
-			index := len(scopes) + 1
-			scopes[key] = index
-			actions := fmt.Sprintf("id:%d,phase:1,pass,nolog", 1100000+index)
-			for _, id := range ids {
-				actions += ",ctl:ruleRemoveById=" + strconv.Itoa(id)
+		for i, k := range order {
+			index := i + 1
+			if k.prefix {
+				prefixScopes = append(prefixScopes, exceptionScope{index: index, method: k.method, route: k.route, prefix: true})
+			} else {
+				exactScopes[k.method+" "+k.route] = index
 			}
-			cfg = cfg.WithDirectives(fmt.Sprintf(`SecRule REQUEST_HEADERS:X-AegrailGate-Internal-Scope "@streq %d" "%s"`, index, actions))
+			actions := fmt.Sprintf("id:%d,phase:1,pass,nolog", 1100000+index)
+			for _, ex := range groups[k] {
+				if ex.Target != "" {
+					actions += fmt.Sprintf(",ctl:ruleRemoveTargetById=%d;%s", ex.RuleID, ex.Target)
+				} else {
+					actions += ",ctl:ruleRemoveById=" + strconv.Itoa(ex.RuleID)
+				}
+			}
+			cfg = cfg.WithDirectives(fmt.Sprintf(`SecRule REQUEST_HEADERS:X-AegrailGate-Internal-Scope "@contains ,%d," "%s"`, index, actions))
 		}
 		cfg = cfg.WithDirectivesFromFile("@owasp_crs/*.conf")
 		if demo {
@@ -98,8 +125,27 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 	if demo {
 		eligible[DemoRuleID] = true
 	}
-	e := &corazaEngine{base: base, scoped: scopes, mode: p.Mode, active: make(chan struct{}, defaultInspectionConcurrency), detectors: eligible}
+	e := &corazaEngine{base: base, exact: exactScopes, prefixes: prefixScopes, mode: p.Mode, active: make(chan struct{}, defaultInspectionConcurrency), detectors: eligible}
 	return e, nil
+}
+
+func (e *corazaEngine) matchedScopes(method, escapedPath string) string {
+	var matched []string
+	if idx := e.exact[method+" "+escapedPath]; idx != 0 {
+		matched = append(matched, strconv.Itoa(idx))
+	}
+	for _, sc := range e.prefixes {
+		if sc.method != method {
+			continue
+		}
+		if sc.route == "/" || escapedPath == sc.route || strings.HasPrefix(escapedPath, strings.TrimSuffix(sc.route, "/")+"/") {
+			matched = append(matched, strconv.Itoa(sc.index))
+		}
+	}
+	if len(matched) == 0 {
+		return ""
+	}
+	return "," + strings.Join(matched, ",") + ","
 }
 
 func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWriter, r *http.Request, emit func(Event)) {
@@ -109,8 +155,8 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 	w.Header().Set("X-Request-ID", requestID)
 	route := "site"
 	waf := e.base
-	scope := e.scoped[r.Method+" "+r.URL.EscapedPath()]
-	if scope != 0 {
+	scopeHeader := e.matchedScopes(r.Method, r.URL.EscapedPath())
+	if scopeHeader != "" {
 		route = "exception-route"
 	}
 	event := func(id int, action string) {
@@ -193,8 +239,8 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 	tx.ProcessURI(r.URL.RequestURI(), r.Method, r.Proto)
 	tx.SetServerName(r.Host)
 	tx.AddRequestHeader("Host", r.Host)
-	if scope != 0 {
-		tx.AddRequestHeader("X-AegrailGate-Internal-Scope", strconv.Itoa(scope))
+	if scopeHeader != "" {
+		tx.AddRequestHeader("X-AegrailGate-Internal-Scope", scopeHeader)
 	}
 	if r.ContentLength >= 0 {
 		tx.AddRequestHeader("Content-Length", strconv.FormatInt(r.ContentLength, 10))

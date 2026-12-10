@@ -80,7 +80,7 @@ func TestSitePolicyActivationAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bad := Policy{SchemaVersion: 1, Mode: "enforce", Exceptions: []Exception{{9999999, "/submit", "POST"}}}
+	bad := Policy{SchemaVersion: 1, Mode: "enforce", Exceptions: []Exception{{RuleID: 9999999, Route: "/submit", Method: "POST"}}}
 	if err := s.change("desk", 2, "apply", bad); err == nil {
 		t.Fatal("unknown rule accepted")
 	}
