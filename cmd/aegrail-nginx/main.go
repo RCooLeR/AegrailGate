@@ -59,6 +59,8 @@ func run(args []string) error {
 		origin := fs.String("admin-origin", "http://[::1]:9092", "exact browser origin of the private operator tunnel")
 		localAdmin := fs.Bool("local-admin", false, "allow passwordless access through a private local operator tunnel")
 		historyDir := fs.String("request-history-dir", "", "private directory for bounded, redacted request targets and traffic history")
+		eventSink := fs.String("event-sink", "", "optional absolute JSONL path for sanitized WAF events")
+		ipFeedURL := fs.String("ip-feed-url", "", "optional signed IP policy feed URL")
 		workers := fs.Int("workers", 1, "number of native Nginx worker processes (1-16)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -70,13 +72,13 @@ func run(args []string) error {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 			return errors.New("invalid private admin origin")
 		}
-		return serve(*site, *origin, *demo, *localAdmin, *historyDir, *workers)
+		return serve(*site, *origin, *demo, *localAdmin, *historyDir, *eventSink, *ipFeedURL, *workers)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
 }
 
-func serve(site, origin string, demo, localAdmin bool, historyDir string, workers int) (result error) {
+func serve(site, origin string, demo, localAdmin bool, historyDir, eventSink, ipFeedURL string, workers int) (result error) {
 	var wrapAdmin func(http.Handler) (http.Handler, error)
 	if localAdmin {
 		wrap, err := gateway.LocalAdmin(origin)
@@ -116,7 +118,7 @@ func serve(site, origin string, demo, localAdmin bool, historyDir string, worker
 	defer func() {
 		runtime.Stop()
 		if store != nil {
-			result = errors.Join(result, store.CloseRequestHistory())
+			result = errors.Join(result, store.CloseRequestHistory(), store.CloseEventSink())
 		}
 	}()
 	store, err = gate.OpenNative(dir+"/policy.json", site, demo, runtime)
@@ -127,6 +129,19 @@ func serve(site, origin string, demo, localAdmin bool, historyDir string, worker
 		if err := store.EnableRequestHistory(site, historyDir); err != nil {
 			log.Printf("private request history unavailable: %v", err)
 		}
+	}
+	if eventSink != "" {
+		if err := store.EnableEventSink(eventSink, 0); err != nil {
+			log.Printf("event sink unavailable: %v", err)
+		}
+	}
+	if ipFeedURL != "" {
+		store.StartIPFeedPoller(ctx, gate.IPFeedConfig{
+			URL:         ipFeedURL,
+			BearerToken: os.Getenv("AEGRAIL_GATE_IP_FEED_TOKEN"),
+			HMACSecret:  os.Getenv("AEGRAIL_GATE_IP_FEED_HMAC_SECRET"),
+			OnError:     func(err error) { log.Printf("ip feed sync warning: %v", err) },
+		})
 	}
 	store.SetDeployment(site, gate.Deployment{Adapter: "Native Nginx / Coraza", AdminListener: "127.0.0.1:9090", AdminOrigin: origin})
 	h, err := wrapAdmin(store.Admin(site))

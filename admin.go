@@ -628,6 +628,7 @@ func cloneAdminPolicy(p Policy) Policy {
 		v.HistoryQueryKeys = slices.Clone(v.HistoryQueryKeys)
 		v.RouteRates = slices.Clone(v.RouteRates)
 		v.RouteBodyLimits = slices.Clone(v.RouteBodyLimits)
+		v.TrustedMonitorCIDRs = slices.Clone(v.TrustedMonitorCIDRs)
 		p.Protection = &v
 	}
 	return p

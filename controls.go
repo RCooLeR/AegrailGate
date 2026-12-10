@@ -55,6 +55,7 @@ type Protection struct {
 	AllowWebSockets          bool             `json:"allow_websockets,omitempty"`
 	DecompressGzip           bool             `json:"decompress_gzip,omitempty"`
 	VerifyCrawlers           bool             `json:"verify_crawlers,omitempty"`
+	TrustedMonitorCIDRs      []string         `json:"trusted_monitor_cidrs,omitempty"`
 }
 
 func effectiveProtection(p *Protection) Protection {
@@ -162,6 +163,17 @@ func (p Protection) validate() error {
 		}
 		seenRouteBody[dedupe] = true
 	}
+	if len(p.TrustedMonitorCIDRs) > 16 {
+		return errors.New("at most 16 trusted monitor networks are allowed")
+	}
+	seenMonitor := map[string]bool{}
+	for _, raw := range p.TrustedMonitorCIDRs {
+		prefix, ok := controlPrefix(raw)
+		if !ok || seenMonitor[prefix.String()] {
+			return errors.New("trusted monitor networks require unique valid IP addresses or CIDRs")
+		}
+		seenMonitor[prefix.String()] = true
+	}
 	return nil
 }
 
@@ -220,10 +232,28 @@ func (p *peerControls) expire(now time.Time) bool {
 }
 
 type siteGuard struct {
-	mu        sync.Mutex // Protects bounded peer counters and temporary locks; never held during HTTP I/O.
-	peers     map[string]*peerControls
-	nextSweep time.Time
-	now       func() time.Time
+	mu           sync.Mutex // Protects bounded peer counters and temporary locks; never held during HTTP I/O.
+	peers        map[string]*peerControls
+	syncedBlocks []netip.Prefix
+	syncedAllows []netip.Prefix
+	nextSweep    time.Time
+	now          func() time.Time
+}
+
+func (g *siteGuard) setSyncedPolicies(blocks, allows []netip.Prefix) {
+	g.mu.Lock()
+	g.syncedBlocks = append([]netip.Prefix(nil), blocks...)
+	g.syncedAllows = append([]netip.Prefix(nil), allows...)
+	g.mu.Unlock()
+}
+
+func prefixSliceContains(prefixes []netip.Prefix, addr netip.Addr) bool {
+	for _, p := range prefixes {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *siteGuard) clock() time.Time {
@@ -284,10 +314,17 @@ func (g *siteGuard) before(p Protection, r *http.Request) (ruleID int, status in
 	if controlIPMatches(p.BlockIPs, address) {
 		return manualBlockRule, http.StatusForbidden, "manual-block"
 	}
+	g.mu.Lock()
+	syncedBlocked := prefixSliceContains(g.syncedBlocks, address)
+	syncedAllowed := prefixSliceContains(g.syncedAllows, address)
+	g.mu.Unlock()
+	if syncedBlocked {
+		return manualBlockRule, http.StatusForbidden, "manual-block"
+	}
 	if p.WordPressProbes && wordpressProbe(r) {
 		return wordpressProbeRule, http.StatusForbidden, "wordpress-probe"
 	}
-	allowed := controlIPMatches(p.AllowIPs, address)
+	allowed := controlIPMatches(p.AllowIPs, address) || syncedAllowed
 	ip := address.String()
 	now := g.clock()
 	g.mu.Lock()
@@ -562,6 +599,9 @@ func controlLimits(p Protection, r *http.Request) (requests, missing int) {
 func controlLimitsForPeer(p Protection, r *http.Request, peer netip.Addr) (requests, missing int) {
 	requests, missing = p.RequestsPerMinute, p.NotFoundPerMinute
 	if trafficClass(r) == "crawler" {
+		if peer.IsValid() && controlIPMatches(p.TrustedMonitorCIDRs, peer) {
+			return requests, missing
+		}
 		if p.VerifyCrawlers && peer.IsValid() && defaultCrawlerVerifier.isVerified(peer, r.UserAgent()) {
 			return requests, missing
 		}

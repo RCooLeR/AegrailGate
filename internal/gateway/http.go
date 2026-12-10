@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -201,7 +202,22 @@ func Run(ctx context.Context, c Config, token string) (result error) {
 	if err != nil {
 		return err
 	}
-	defer func() { result = errors.Join(result, store.CloseRequestHistory()) }()
+	defer func() {
+		result = errors.Join(result, store.CloseRequestHistory(), store.CloseEventSink())
+	}()
+	if c.EventSinkPath != "" {
+		if err := store.EnableEventSink(c.EventSinkPath, 0); err != nil {
+			log.Printf("event sink unavailable: %v", err)
+		}
+	}
+	if c.IPFeedURL != "" {
+		store.StartIPFeedPoller(ctx, gate.IPFeedConfig{
+			URL:         c.IPFeedURL,
+			BearerToken: os.Getenv("AEGRAIL_GATE_IP_FEED_TOKEN"),
+			HMACSecret:  os.Getenv("AEGRAIL_GATE_IP_FEED_HMAC_SECRET"),
+			OnError:     func(err error) { log.Printf("ip feed sync warning: %v", err) },
+		})
+	}
 	for _, site := range c.Sites {
 		if site.RequestHistoryDir != "" {
 			if err := store.EnableRequestHistory(site.ID, site.RequestHistoryDir); err != nil {

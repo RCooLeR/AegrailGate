@@ -77,7 +77,11 @@
         },
         "allow_websockets": {"type":"boolean"},
         "decompress_gzip": {"type":"boolean"},
-        "verify_crawlers": {"type":"boolean"}
+        "verify_crawlers": {"type":"boolean"},
+        "trusted_monitor_cidrs": {
+          "type":["array","null"],"maxItems":16,"uniqueItems":true,
+          "items":{"type":"string"}
+        }
       }
     }
   },

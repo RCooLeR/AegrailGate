@@ -51,6 +51,7 @@ type Store struct {
 	mu                  sync.RWMutex // Protects publication and event buffers, never disk I/O.
 	sites               map[string]*siteState
 	trustedProxies      []netip.Prefix
+	eventSink           *jsonlEventSink
 	native              NativeRuntime
 }
 

@@ -1,0 +1,146 @@
+package gate
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestEventSinkEmitsSanitizedJSONLAndRotates(t *testing.T) {
+	dir := t.TempDir()
+	sinkPath := filepath.Join(dir, "gate-events.jsonl")
+	store, err := OpenDemo(filepath.Join(dir, "state.json"), []string{"one"})
+	if err != nil {
+		t.Fatalf("OpenDemo: %v", err)
+	}
+	if err := store.EnableEventSink(sinkPath, 300); err != nil {
+		t.Fatalf("EnableEventSink: %v", err)
+	}
+	defer store.CloseEventSink()
+
+	site := store.sites["one"]
+	for i := 0; i < 4; i++ {
+		store.recordHit(site, Hit{
+			SiteID:    "one",
+			Action:    "blocked",
+			IP:        "198.51.100.7",
+			Method:    "POST",
+			Route:     "/wp-login.php",
+			Status:    403,
+			RuleID:    941100,
+			RequestID: "req-1",
+		})
+	}
+	data, err := os.ReadFile(sinkPath)
+	if err != nil {
+		t.Fatalf("ReadFile sink: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) == 0 {
+		t.Fatal("expected at least one JSONL event in sink")
+	}
+	var ev SinkEvent
+	if err := json.Unmarshal([]byte(lines[0]), &ev); err != nil {
+		t.Fatalf("unmarshal sink event: %v", err)
+	}
+	if ev.Schema != EventSinkSchema || ev.EventType != "waf.blocked" || ev.RuleID != 941100 {
+		t.Fatalf("ev = %+v", ev)
+	}
+	if _, err := os.Stat(sinkPath + ".1"); err != nil {
+		t.Fatalf("expected rotated backup file %s.1: %v", sinkPath, err)
+	}
+}
+
+func TestSignedIPFeedVerifiesHMACAndAppliesBlocksWithoutMutatingPolicy(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenDemo(filepath.Join(dir, "state.json"), []string{"one"})
+	if err != nil {
+		t.Fatalf("OpenDemo: %v", err)
+	}
+	secret := "super-secret-feed-key"
+	payload := IPFeedPayload{
+		Schema:      IPFeedSchema,
+		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
+		BlockIPs:    []string{"203.0.113.55"},
+		AllowIPs:    []string{"198.51.100.20"},
+	}
+	raw, _ := json.Marshal(payload)
+
+	tampered := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer feed-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write(raw)
+		sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+		if tampered {
+			sig = "sha256=" + strings.Repeat("0", 64)
+		}
+		w.Header().Set("X-Aegrail-Signature", sig)
+		_, _ = w.Write(raw)
+	}))
+	defer srv.Close()
+
+	// Tampered signature must fail.
+	tampered = true
+	if err := store.SyncIPFeedOnce(context.Background(), IPFeedConfig{
+		URL:         srv.URL,
+		BearerToken: "feed-token",
+		HMACSecret:  secret,
+		HTTPClient:  srv.Client(),
+	}); err == nil {
+		t.Fatal("expected tampered HMAC signature to be rejected")
+	}
+
+	// Valid signature succeeds and does not bump policy revision.
+	tampered = false
+	if err := store.SyncIPFeedOnce(context.Background(), IPFeedConfig{
+		URL:         srv.URL,
+		BearerToken: "feed-token",
+		HMACSecret:  secret,
+		HTTPClient:  srv.Client(),
+	}); err != nil {
+		t.Fatalf("SyncIPFeedOnce: %v", err)
+	}
+	if rev := store.view("one").Sites[0].Active.Version; rev != 1 {
+		t.Fatalf("policy revision bumped to %d, want 1", rev)
+	}
+
+	// Synced block IP is enforced by siteGuard.before.
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "203.0.113.55:44321"
+	rule, status, _ := store.sites["one"].guard.before(effectiveProtection(nil), req)
+	if rule != manualBlockRule || status != http.StatusForbidden {
+		t.Fatalf("synced block IP returned rule=%d status=%d, want 403 manualBlockRule", rule, status)
+	}
+}
+
+func TestTrustedMonitorCIDRBypassesCrawlerThrottle(t *testing.T) {
+	p := effectiveProtection(nil)
+	p.RequestsPerMinute = 500
+	p.CrawlerRequestsPerMinute = 5
+	p.TrustedMonitorCIDRs = []string{"198.51.100.0/24"}
+	if err := p.validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	g := &siteGuard{}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "198.51.100.77:5555"
+	req.Header.Set("User-Agent", "AegrailBot/1.0 (+https://example.test)")
+	for i := 0; i < 10; i++ {
+		if rule, _, _ := g.before(p, req); rule != 0 {
+			t.Fatalf("trusted monitor throttled on request %d (rule=%d)", i+1, rule)
+		}
+	}
+}

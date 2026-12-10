@@ -131,4 +131,7 @@ func (s *Store) NativeHit(site, id, peer, method string, status int, upstream bo
 		e.Action = h.Action
 	}
 	s.recordHitLocked(state, h)
+	if sink := s.eventSink; sink != nil {
+		go sink.writeHit(h)
+	}
 }

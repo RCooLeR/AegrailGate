@@ -297,12 +297,19 @@ func (q *hitBuffer) expire(cutoff time.Time) time.Time {
 
 func (s *Store) recordHit(site *siteState, h Hit) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	h.Time = time.Now().UTC()
 	s.recordHitLocked(site, h)
+	sink := s.eventSink
+	s.mu.Unlock()
+	if sink != nil {
+		sink.writeHit(h)
+	}
 }
 
 func (s *Store) recordHitLocked(site *siteState, h Hit) {
-	h.Time = time.Now().UTC()
+	if h.Time.IsZero() {
+		h.Time = time.Now().UTC()
+	}
 	site.hits.push(h)
 	markRequestHistory(site)
 	s.startExpiry(site)

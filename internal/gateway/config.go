@@ -22,6 +22,8 @@ type Config struct {
 	AdminOrigin    string   `json:"admin_origin"`
 	AdminClients   []string `json:"admin_clients"`
 	StatePath      string   `json:"state_path"`
+	EventSinkPath  string   `json:"event_sink_path,omitempty"`
+	IPFeedURL      string   `json:"ip_feed_url,omitempty"`
 	TrustedProxies []string `json:"trusted_proxies"`
 	Sites          []Site   `json:"sites"`
 }
@@ -57,6 +59,15 @@ func Load(path string) (Config, error) {
 func (c Config) Validate() error {
 	if c.StatePath == "" || len(c.Sites) == 0 {
 		return errors.New("state_path and sites are required")
+	}
+	if c.EventSinkPath != "" && !filepath.IsAbs(c.EventSinkPath) {
+		return errors.New("event_sink_path must be an absolute path")
+	}
+	if c.IPFeedURL != "" {
+		u, err := url.Parse(c.IPFeedURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return errors.New("ip_feed_url must be an absolute http or https URL")
+		}
 	}
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		return errors.New("invalid listen address")
