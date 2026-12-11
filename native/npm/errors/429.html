@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>429 · Easy on the turbo button</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --border: #23304d;
+      --text: #e6edf7;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background:
+        radial-gradient(900px 500px at 20% -10%, rgba(245, 158, 11, 0.14), transparent 60%),
+        radial-gradient(700px 450px at 80% 110%, rgba(56, 189, 248, 0.12), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 540px;
+      background: linear-gradient(180deg, rgba(24, 34, 56, 0.92), rgba(16, 23, 39, 0.96));
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 32px 28px 26px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+      text-align: center;
+    }
+    .badge {
+      display: inline-flex;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      color: #fcd34d;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-bottom: 18px;
+    }
+    h1 { margin: 0 0 10px; font-size: clamp(24px, 4.5vw, 30px); }
+    p { margin: 0 auto 22px; max-width: 44ch; color: var(--muted); font-size: 15.5px; line-height: 1.6; }
+    .meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      background: rgba(11, 16, 27, 0.65);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 12.5px;
+      margin-bottom: 20px;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #cbd5e1; word-break: break-all; }
+    .btn {
+      display: inline-block;
+      padding: 9px 16px;
+      border-radius: 10px;
+      background: rgba(245, 158, 11, 0.16);
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      color: #fde68a;
+      font-size: 14px;
+      font-weight: 500;
+      text-decoration: none;
+    }
+    .foot { margin-top: 18px; font-size: 12px; color: #64748b; }
+  </style>
+</head>
+<body>
+  <main class="card" role="main">
+    <div class="badge">429 · Slow Down, Speed Racer</div>
+    <h1>Whoa, easy on the F5 key!</h1>
+    <p>You're sending requests faster than our coffee machine can brew. Take a breath, count to ten, and try again.</p>
+    <div class="meta">
+      <span style="color:var(--muted)">Request ID</span>
+      <span class="mono">__REQUEST_ID__</span>
+    </div>
+    <a class="btn" href="javascript:location.reload()">Try again</a>
+    <div class="foot">Protected by AegrailGate</div>
+  </main>
+</body>
+</html>

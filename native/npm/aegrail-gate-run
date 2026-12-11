@@ -3,9 +3,14 @@ set -e
 
 mkdir -p /data/aegrail-gate /var/lib/aegrail-gate/npm /data/nginx/custom
 
-GATE_SYSLOG_LINE='access_log syslog:server=unix:/tmp/aegrail-nginx-traffic.sock,nohostname,tag=gate aegrail_gate;'
-if [ ! -f /data/nginx/custom/server_proxy.conf ] || ! grep -qF "$GATE_SYSLOG_LINE" /data/nginx/custom/server_proxy.conf; then
-  printf '\n# AegrailGate server-level telemetry (additive alongside NPM proxy-host access logs)\n%s\n' "$GATE_SYSLOG_LINE" >> /data/nginx/custom/server_proxy.conf
+SERVER_PROXY_CONF="/data/nginx/custom/server_proxy.conf"
+GATE_INCLUDE_LINE="include /etc/aegrail-gate/npm-server-proxy.conf;"
+if [ -f "$SERVER_PROXY_CONF" ]; then
+  # Remove any legacy inline syslog line replaced by npm-server-proxy.conf.
+  sed -i '/# AegrailGate server-level telemetry/d; /access_log syslog:server=unix:\/tmp\/aegrail-nginx-traffic\.sock,nohostname,tag=gate aegrail_gate;/d' "$SERVER_PROXY_CONF"
+fi
+if [ ! -f "$SERVER_PROXY_CONF" ] || ! grep -qF "$GATE_INCLUDE_LINE" "$SERVER_PROXY_CONF"; then
+  printf '\n# AegrailGate server-level telemetry and custom error pages\n%s\n' "$GATE_INCLUDE_LINE" >> "$SERVER_PROXY_CONF"
 fi
 
 ARGS=(

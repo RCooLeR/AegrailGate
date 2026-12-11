@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>403 · Nope, not today</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --card: #121a2b;
+      --border: #23304d;
+      --text: #e6edf7;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --danger: #f43f5e;
+      --warn: #f59e0b;
+      --ok: #10b981;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background:
+        radial-gradient(900px 500px at 15% -10%, rgba(56, 189, 248, 0.14), transparent 60%),
+        radial-gradient(700px 450px at 85% 110%, rgba(244, 63, 94, 0.14), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 560px;
+      background: linear-gradient(180deg, rgba(24, 34, 56, 0.92), rgba(16, 23, 39, 0.96));
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 32px 28px 26px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+      text-align: center;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(244, 63, 94, 0.12);
+      border: 1px solid rgba(244, 63, 94, 0.35);
+      color: #fda4af;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-bottom: 18px;
+    }
+    .mascot {
+      width: 88px;
+      height: 88px;
+      margin: 0 auto 14px;
+      display: block;
+      animation: float 3.6s ease-in-out infinite;
+    }
+    @keyframes float {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-6px); }
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: clamp(24px, 4.5vw, 31px);
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+    }
+    .quip {
+      margin: 0 auto 22px;
+      max-width: 46ch;
+      color: var(--muted);
+      font-size: 15.5px;
+      line-height: 1.6;
+    }
+    .quip code {
+      color: #e2e8f0;
+      background: rgba(148, 163, 184, 0.14);
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.9em;
+    }
+    .meta {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+      background: rgba(11, 16, 27, 0.65);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 12px;
+      padding: 12px 14px;
+      text-align: left;
+      font-size: 12.5px;
+      margin-bottom: 22px;
+    }
+    .meta-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .meta-label { color: var(--muted); }
+    .meta-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #cbd5e1;
+      word-break: break-all;
+    }
+    .actions {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: rgba(30, 41, 59, 0.75);
+      color: var(--text);
+      padding: 9px 16px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+    .btn:hover {
+      background: rgba(51, 65, 85, 0.85);
+      border-color: rgba(148, 163, 184, 0.45);
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn.primary {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: rgba(56, 189, 248, 0.45);
+      color: #bae6fd;
+    }
+    .btn.primary:hover {
+      background: rgba(56, 189, 248, 0.25);
+    }
+    .foot {
+      margin-top: 20px;
+      font-size: 12px;
+      color: #64748b;
+    }
+  </style>
+</head>
+<body>
+  <main class="card" role="main">
+    <div class="badge" id="badge">403 · Access Denied</div>
+    <svg class="mascot" viewBox="0 0 96 96" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="shieldGrad" x1="16" y1="10" x2="80" y2="86" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#38bdf8"/>
+          <stop offset="100%" stop-color="#f43f5e"/>
+        </linearGradient>
+      </defs>
+      <path d="M48 8L80 20V46C80 66.5 66.3 82.1 48 88C29.7 82.1 16 66.5 16 46V20L48 8Z" fill="rgba(56,189,248,0.10)" stroke="url(#shieldGrad)" stroke-width="3.5" stroke-linejoin="round"/>
+      <circle cx="37" cy="43" r="4" fill="#e6edf7"/>
+      <circle cx="59" cy="43" r="4" fill="#e6edf7"/>
+      <path d="M31 35L42 38" stroke="#fda4af" stroke-width="3" stroke-linecap="round"/>
+      <path d="M65 35L54 38" stroke="#fda4af" stroke-width="3" stroke-linecap="round"/>
+      <path d="M39 60C43 56.5 53 56.5 57 60" stroke="#e6edf7" stroke-width="3" stroke-linecap="round"/>
+    </svg>
+    <h1 id="headline">You shall not pass.</h1>
+    <p class="quip" id="quip">AegrailGate checked the guest list twice and politely escorted this request to the exit.</p>
+    <div class="meta">
+      <div class="meta-row">
+        <span class="meta-label">Host</span>
+        <span class="meta-val" id="host">—</span>
+      </div>
+      <div class="meta-row">
+        <span class="meta-label">Request ID</span>
+        <span class="meta-val" id="req-id">__REQUEST_ID__</span>
+      </div>
+    </div>
+    <div class="actions">
+      <a class="btn primary" href="/">Back to safety</a>
+      <button class="btn" type="button" id="copy-btn">Copy Request ID</button>
+    </div>
+    <div class="foot">Protected by AegrailGate · Think this was a mistake? Send the Request ID above to the site owner.</div>
+  </main>
+  <script>
+    (function () {
+      var target = (location.pathname + location.search).toLowerCase();
+      var reqId = (document.getElementById("req-id").textContent || "").trim();
+      var hostEl = document.getElementById("host");
+      if (hostEl) hostEl.textContent = location.host || "this site";
+
+      var scenarios = [
+        {
+          match: /(wp-login|wp-admin|wp-content|wp-includes|wp-config|xmlrpc\.php)/,
+          badge: "403 · No WordPress Here",
+          title: "Wrong century, friend.",
+          quip: "WordPress? On this server? Bold of you to assume we're running PHP from 2009. The bouncer checked the guest list and that path isn't on it."
+        },
+        {
+          match: /(\.env|\.git|\.aws|\.ssh|id_rsa|backup\.sql|dump\.sql|docker-compose|composer\.json)/,
+          badge: "403 · Hands Off The Cookie Jar",
+          title: "Nice try, treasure hunter.",
+          quip: "Even if that file existed here, it would only contain NICE_TRY=true, COFFEE_LEVEL=critical, and a polite wave from the firewall."
+        },
+        {
+          match: /(<script|%3cscript|union.*select|select.*from|\.\.\/|%2e%2e|etc\/passwd|jndi:|base64_|eval\(|cmd=)/,
+          badge: "403 · Wall Of Shame",
+          title: "Whoa there, Mr. Robot.",
+          quip: "Our firewall just printed your payload, framed it, and hung it on the Wall of Shame. Points for ambition, zero points for stealth."
+        },
+        {
+          match: /(phpmyadmin|pma|adminer|cgi-bin|actuator|manager\/html|solr|jenkins|shell\.php|c99|r57)/,
+          badge: "403 · Wrong Castle",
+          title: "The princess is in another castle.",
+          quip: "No phpMyAdmin, no unprotected console, no free lunch — just one very caffeinated firewall watching the front door."
+        }
+      ];
+
+      var defaults = [
+        {
+          title: "You shall not pass.",
+          quip: "Gandalf works edge security here now. Your request approached the bridge and was firmly turned around."
+        },
+        {
+          title: "Knock, knock. Who's there? Not you.",
+          quip: "AegrailGate checked the peephole, squinted at this request, and kept the chain lock on."
+        },
+        {
+          title: "Even the rubber duck said no.",
+          quip: "We consulted our on-call security duck about letting this request through. It shook its head vigorously."
+        },
+        {
+          title: "Painted-on tunnel detected.",
+          quip: "This URL is a Wile E. Coyote tunnel painted directly onto a brick wall. Please step away from the anvil."
+        },
+        {
+          title: "Access politely declined.",
+          quip: "AegrailGate handed this request a complimentary mint and escorted it smoothly to the exit."
+        }
+      ];
+
+      var picked = null;
+      for (var i = 0; i < scenarios.length; i++) {
+        if (scenarios[i].match.test(target)) {
+          picked = scenarios[i];
+          break;
+        }
+      }
+      if (!picked) {
+        var hash = 0;
+        for (var j = 0; j < reqId.length; j++) {
+          hash = ((hash << 5) - hash + reqId.charCodeAt(j)) | 0;
+        }
+        picked = defaults[Math.abs(hash) % defaults.length];
+      }
+      if (picked.badge) document.getElementById("badge").textContent = picked.badge;
+      document.getElementById("headline").textContent = picked.title;
+      document.getElementById("quip").textContent = picked.quip;
+
+      var copyBtn = document.getElementById("copy-btn");
+      if (copyBtn && navigator.clipboard && reqId && reqId !== "__REQUEST_ID__") {
+        copyBtn.addEventListener("click", function () {
+          navigator.clipboard.writeText(reqId).then(function () {
+            copyBtn.textContent = "Copied!";
+            setTimeout(function () { copyBtn.textContent = "Copy Request ID"; }, 1800);
+          });
+        });
+      } else if (copyBtn) {
+        copyBtn.style.display = "none";
+      }
+    })();
+  </script>
+</body>
+</html>
