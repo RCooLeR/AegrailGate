@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -30,7 +31,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: aegrail-nginx bundle|serve|admin-stream|admin-tunnel")
+		return errors.New("usage: aegrail-nginx bundle|serve|serve-npm|admin-stream|admin-tunnel")
 	}
 	switch args[0] {
 	case "bundle":
@@ -73,6 +74,23 @@ func run(args []string) error {
 			return errors.New("invalid private admin origin")
 		}
 		return serve(*site, *origin, *demo, *localAdmin, *historyDir, *eventSink, *ipFeedURL, *workers)
+	case "serve-npm":
+		fs := flag.NewFlagSet("serve-npm", flag.ContinueOnError)
+		statePath := fs.String("state", "/data/aegrail-gate/policy.json", "multi-site policy state JSON file")
+		rulesDir := fs.String("rules-dir", "/var/lib/aegrail-gate/npm", "directory where shared rules.conf is staged")
+		bundlePath := fs.String("bundle", "/etc/aegrail-gate/rules", "pinned Coraza + CRS bundle directory")
+		npmData := fs.String("npm-data", "/data/nginx", "NPM nginx data directory for host auto-discovery")
+		adminListen := fs.String("admin-listen", "127.0.0.1:9090", "private admin HTTP listen address")
+		origin := fs.String("admin-origin", "http://127.0.0.1:9090", "exact browser origin for admin mutations")
+		localAdmin := fs.Bool("local-admin", false, "allow passwordless admin access on loopback/private tunnel")
+		historyDir := fs.String("request-history-dir", "", "optional directory for redacted request history")
+		eventSink := fs.String("event-sink", "/data/aegrail-gate/gate-events.jsonl", "optional rotating JSONL sink for sanitized WAF events")
+		ipFeedURL := fs.String("ip-feed-url", "", "optional signed IP policy feed URL")
+		demo := fs.Bool("demo-marker", false, "enable harmless demo marker")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		return serveNPM(*statePath, *rulesDir, *bundlePath, *npmData, *adminListen, *origin, *localAdmin, *historyDir, *eventSink, *ipFeedURL, *demo)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -157,6 +175,144 @@ func serve(site, origin string, demo, localAdmin bool, historyDir, eventSink, ip
 		return nil
 	case <-runtime.Done():
 		return errors.New("native Nginx exited")
+	case err := <-stopped:
+		return err
+	}
+}
+
+func serveNPM(statePath, rulesDir, bundlePath, npmData, adminListen, origin string, localAdmin bool, historyDir, eventSink, ipFeedURL string, demo bool) (result error) {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("invalid private admin origin")
+	}
+	var wrapAdmin func(http.Handler) (http.Handler, error)
+	if localAdmin {
+		wrap, err := gateway.LocalAdmin(origin)
+		if err != nil {
+			return err
+		}
+		wrapAdmin = func(next http.Handler) (http.Handler, error) { return wrap(next), nil }
+	} else {
+		token := strings.TrimSpace(os.Getenv("AEGRAIL_GATE_ADMIN_TOKEN"))
+		if token == "" {
+			if tokenFile := strings.TrimSpace(os.Getenv("AEGRAIL_GATE_ADMIN_TOKEN_FILE")); tokenFile != "" {
+				rawToken, err := os.ReadFile(tokenFile)
+				if err != nil {
+					return errors.New("cannot read AEGRAIL_GATE_ADMIN_TOKEN_FILE")
+				}
+				token = strings.TrimSpace(string(rawToken))
+			}
+		}
+		if len(token) < 32 {
+			return errors.New("AEGRAIL_GATE_ADMIN_TOKEN or AEGRAIL_GATE_ADMIN_TOKEN_FILE (>= 32 chars) is required")
+		}
+		wrapAdmin = func(next http.Handler) (http.Handler, error) { return gateway.Admin(next, token, origin) }
+	}
+
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
+		return err
+	}
+	owner, err := lockOwner(filepath.Join(filepath.Dir(statePath), "owner.lock"))
+	if err != nil {
+		return err
+	}
+	defer owner.Close()
+
+	l, err := net.Listen("tcp", adminListen)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	rt := &nginxruntime.ExternalRuntime{
+		Demo:        demo,
+		BundlePath:  bundlePath,
+		RulesDir:    rulesDir,
+		ReloadNginx: true,
+	}
+	if err := rt.ListenIPC(ctx); err != nil {
+		return err
+	}
+
+	hosts := nginxruntime.DiscoverNPMHosts(npmData)
+	store, err := gate.OpenNativeMulti(statePath, hosts, demo, rt)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		result = errors.Join(result, store.CloseRequestHistory(), store.CloseEventSink())
+	}()
+
+	if historyDir != "" {
+		for _, host := range hosts {
+			if err := store.EnableRequestHistory(host, filepath.Join(historyDir, host)); err != nil {
+				log.Printf("request history unavailable for %s: %v", host, err)
+			}
+		}
+	}
+	if eventSink != "" {
+		if err := store.EnableEventSink(eventSink, 0); err != nil {
+			log.Printf("event sink unavailable: %v", err)
+		}
+	}
+	if ipFeedURL != "" {
+		store.StartIPFeedPoller(ctx, gate.IPFeedConfig{
+			URL:         ipFeedURL,
+			BearerToken: os.Getenv("AEGRAIL_GATE_IP_FEED_TOKEN"),
+			HMACSecret:  os.Getenv("AEGRAIL_GATE_IP_FEED_HMAC_SECRET"),
+			OnError:     func(err error) { log.Printf("ip feed sync warning: %v", err) },
+		})
+	}
+	for _, host := range hosts {
+		store.SetDeployment(host, gate.Deployment{
+			Adapter:       "Nginx Proxy Manager / Coraza",
+			PublicHost:    host,
+			AdminListener: adminListen,
+			AdminOrigin:   origin,
+			StatePath:     statePath,
+		})
+	}
+
+	// Periodically pick up newly added NPM proxy hosts without restarting.
+	if npmData != "" {
+		go func() {
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					discovered := nginxruntime.DiscoverNPMHosts(npmData)
+					added, err := store.SyncSites(discovered)
+					if err != nil {
+						log.Printf("aegrail-gate: host sync warning: %v", err)
+					} else if added > 0 {
+						log.Printf("aegrail-gate: discovered %d new NPM host(s)", added)
+					}
+				}
+			}
+		}()
+	}
+
+	h, err := wrapAdmin(store.Admin(""))
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32 << 10}
+	defer server.Close()
+	stopped := make(chan error, 1)
+	go func() { stopped <- server.Serve(l) }()
+	log.Printf("aegrail-gate NPM helper listening on %s (%d site(s) loaded)", adminListen, len(hosts))
+	select {
+	case <-ctx.Done():
+		return nil
 	case err := <-stopped:
 		return err
 	}

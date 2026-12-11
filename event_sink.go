@@ -47,10 +47,10 @@ func openJSONLEventSink(filePath string, maxBytes int64) (*jsonlEventSink, error
 	if maxBytes <= 0 {
 		maxBytes = defaultEventSinkRotate
 	}
-	if err := os.MkdirAll(filepath.Dir(filePath), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -69,9 +69,13 @@ func (e *jsonlEventSink) writeHit(h Hit) {
 	if eventType == "" {
 		return
 	}
+	ts := h.Time.UTC()
+	if h.Time.IsZero() {
+		ts = time.Now().UTC()
+	}
 	rec := SinkEvent{
 		Schema:    EventSinkSchema,
-		Time:      h.Time.UTC(),
+		Time:      ts,
 		SiteID:    h.SiteID,
 		EventType: eventType,
 		Action:    h.Action,
@@ -97,7 +101,7 @@ func (e *jsonlEventSink) writeHit(h Hit) {
 	if e.written+int64(len(line)) > e.maxBytes {
 		_ = e.file.Close()
 		_ = os.Rename(e.path, e.path+".1")
-		next, err := os.OpenFile(e.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		next, err := os.OpenFile(e.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 		if err != nil {
 			e.file = nil
 			return

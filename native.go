@@ -130,6 +130,9 @@ func (s *Store) NativeHit(site, id, peer, method string, status int, upstream bo
 		}
 		e.Action = h.Action
 	}
+	if h.Time.IsZero() {
+		h.Time = time.Now().UTC()
+	}
 	s.recordHitLocked(state, h)
 	if sink := s.eventSink; sink != nil {
 		go sink.writeHit(h)

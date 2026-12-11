@@ -4,6 +4,7 @@ package nativeaudit
 import (
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins"
@@ -37,7 +38,15 @@ func (writer) Write(log plugintypes.AuditLog) error {
 	if err := connection.SetWriteDeadline(time.Now().Add(10 * time.Millisecond)); err != nil {
 		return nil
 	}
-	writeRules(transactionID, messages, connection.Write)
+	host := ""
+	if req := log.Transaction().Request(); req != nil {
+		if hosts := req.Headers()["host"]; len(hosts) > 0 {
+			host = normalizeGuardHost(hosts[0])
+		} else if hosts := req.Headers()["Host"]; len(hosts) > 0 {
+			host = normalizeGuardHost(hosts[0])
+		}
+	}
+	writeRulesForHost(transactionID, host, messages, connection.Write)
 	return nil
 }
 
@@ -54,7 +63,15 @@ func validTransactionID(id string) bool {
 }
 
 func writeRules(transactionID string, messages []plugintypes.AuditLogMessage, send func([]byte) (int, error)) {
+	writeRulesForHost(transactionID, "", messages, send)
+}
+
+func writeRulesForHost(transactionID, host string, messages []plugintypes.AuditLogMessage, send func([]byte) (int, error)) {
 	seen := make(map[int]struct{}, len(messages))
+	suffix := ""
+	if host != "" && !strings.ContainsAny(host, " \t\r\n") {
+		suffix = " " + host
+	}
 	for _, message := range messages {
 		data := message.Data()
 		if data == nil {
@@ -65,7 +82,7 @@ func writeRules(transactionID string, messages []plugintypes.AuditLogMessage, se
 			continue
 		}
 		seen[id] = struct{}{}
-		if _, err := send([]byte("rule " + transactionID + " " + strconv.Itoa(id))); err != nil {
+		if _, err := send([]byte("rule " + transactionID + " " + strconv.Itoa(id) + suffix)); err != nil {
 			return
 		}
 	}

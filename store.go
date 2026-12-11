@@ -82,6 +82,23 @@ type NativeRuntime interface {
 	Stop()
 }
 
+// NativeMultiRuntime is an optional extension of NativeRuntime for multi-site
+// external Nginx deployments (such as Nginx Proxy Manager) where all configured
+// sites share one compiled ruleset dispatched by Host header.
+type NativeMultiRuntime interface {
+	NativeRuntime
+	ActivateAll(revisions map[string]Revision) error
+}
+
+// OpenNativeMulti opens a multi-site native store, initializing any newly
+// discovered site IDs in detect-only mode while preserving existing history.
+func OpenNativeMulti(statePath string, sites []string, demo bool, runtime NativeMultiRuntime) (*Store, error) {
+	if runtime == nil {
+		return nil, errors.New("native multi-site runtime is required")
+	}
+	return loadStoreFlexible(statePath, sites, nil, demo, runtime)
+}
+
 // OpenNative owns one site's state and confirms the persisted revision before
 // exposing the operator panel. The caller keeps the native listener private.
 func OpenNative(statePath, site string, demo bool, runtime NativeRuntime) (*Store, error) {
@@ -108,7 +125,7 @@ func openStore(statePath string, ids []string, compile func(Policy) (engine, err
 
 func loadStore(statePath string, ids []string, compile func(Policy) (engine, error), demo bool, native NativeRuntime) (*Store, error) {
 	if statePath == "" || len(ids) == 0 || len(ids) > maxSites {
-		return nil, errors.New("configure a policy file and 1 to 32 sites")
+		return nil, errors.New("configure a policy file and 1 to 256 sites")
 	}
 	store := &Store{path: statePath, compile: compile, demo: demo, native: native, sites: make(map[string]*siteState, len(ids))}
 	for _, id := range ids {
@@ -252,7 +269,11 @@ func (s *Store) Middleware(siteID string, next http.Handler) http.Handler {
 		if len(trusted) > 0 {
 			r = withTrustedProxyRemoteAddr(r, trusted)
 		}
-		s.inspect(siteID, site, active, policy, next, w, r)
+		if policy.Mode == "bypass" {
+		next.ServeHTTP(w, r)
+		return
+	}
+	s.inspect(siteID, site, active, policy, next, w, r)
 	})
 }
 
@@ -305,7 +326,15 @@ func (s *Store) change(siteID string, expected int64, action string, policy Poli
 		doc.Sites[id] = item.history
 	}
 	doc.Sites[siteID] = next
-	if s.native != nil {
+	if multi, ok := s.native.(NativeMultiRuntime); ok {
+		revs := make(map[string]Revision, len(doc.Sites))
+		for id, hist := range doc.Sites {
+			revs[id] = hist[len(hist)-1]
+		}
+		if err := multi.ActivateAll(revs); err != nil {
+			return fmt.Errorf("%w: %v", errNativeActivation, err)
+		}
+	} else if s.native != nil {
 		if err := s.native.Activate(revision); err != nil {
 			return fmt.Errorf("%w: %v", errNativeActivation, err)
 		}

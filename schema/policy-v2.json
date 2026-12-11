@@ -7,7 +7,7 @@
   "required": ["schema_version", "mode"],
   "properties": {
     "schema_version": {"const": 2},
-    "mode": {"enum": ["detect-only", "enforce"]},
+    "mode": {"enum": ["bypass", "detect-only", "enforce"]},
     "exceptions": {
       "type": ["array", "null"], "maxItems": 64, "uniqueItems": true,
       "items": {

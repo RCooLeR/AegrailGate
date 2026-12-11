@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -28,6 +29,7 @@ type GuardRequest struct {
 	Key    string `json:"key"`
 	Phase  string `json:"phase"`
 	ID     string `json:"id"`
+	Host   string `json:"host,omitempty"`
 	IP     string `json:"ip"`
 	Method string `json:"method"`
 	URI    string `json:"uri"`
@@ -62,6 +64,9 @@ func init() {
 
 func registerGuardOperator(name, phase string) {
 	plugins.RegisterOperator(name, func(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
+		if options.Arguments == "multi" {
+			return guardOperator{key: "multi", phase: phase, exchange: exchangeGuard}, nil
+		}
 		key, err := hex.DecodeString(options.Arguments)
 		if err != nil || len(key) != sha256.Size || hex.EncodeToString(key) != options.Arguments {
 			return nil, errors.New("invalid Gate guard settings key")
@@ -107,12 +112,16 @@ func (g guardOperator) Evaluate(tx plugintypes.TransactionState, id string) bool
 	if len(origins) == 0 {
 		return false
 	}
-	status, err := strconv.Atoi(origins[0])
-	if len(origins) == 1 && len(origins[0]) == 3 && err == nil && status >= 100 && status < 200 {
+	rawOrigin := strings.TrimSpace(origins[0])
+	if idx := strings.LastIndexByte(rawOrigin, ','); idx >= 0 {
+		rawOrigin = strings.TrimSpace(rawOrigin[idx+1:])
+	}
+	status, err := strconv.Atoi(rawOrigin)
+	if len(origins) == 1 && len(rawOrigin) == 3 && err == nil && status >= 100 && status < 200 {
 		// Interim 1xx responses (such as 103 Early Hints) are not terminal outcomes.
 		return false
 	}
-	if len(origins) != 1 || len(origins[0]) != 3 || err != nil || status < 200 || status > 599 {
+	if len(origins) != 1 || len(rawOrigin) != 3 || err != nil || status < 200 || status > 599 {
 		tripGuardFeedback()
 		return false
 	}
@@ -152,11 +161,23 @@ func guardRequest(vars plugintypes.TransactionVariables, key, phase, id string, 
 	if len(agents) != 0 {
 		agent = agents[0]
 	}
+	var host string
+	if hosts := vars.RequestHeaders().Get("host"); len(hosts) != 0 {
+		host = normalizeGuardHost(hosts[0])
+	}
 	return GuardRequest{
-		Key: key, Phase: phase, ID: id, Status: status,
+		Key: key, Phase: phase, ID: id, Host: host, Status: status,
 		IP: vars.RemoteAddr().Get(), Method: vars.RequestMethod().Get(),
 		URI: vars.RequestURIRaw().Get(), Agent: agent,
 	}
+}
+
+func normalizeGuardHost(raw string) string {
+	h := strings.ToLower(strings.TrimSpace(raw))
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		h = parsedHost
+	}
+	return strings.TrimSuffix(h, ".")
 }
 
 func validGuardDecision(response GuardResponse) bool {

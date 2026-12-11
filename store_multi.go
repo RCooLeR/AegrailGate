@@ -1,0 +1,159 @@
+package gate
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"time"
+)
+
+// loadStoreFlexible opens a multi-site native store, initializing any newly
+// discovered site IDs in detect-only mode while preserving all previously
+// persisted site histories.
+func loadStoreFlexible(statePath string, ids []string, compile func(Policy) (engine, error), demo bool, multi NativeMultiRuntime) (*Store, error) {
+	if statePath == "" || len(ids) == 0 || len(ids) > maxSites {
+		return nil, errors.New("configure a policy file and 1 to 256 sites")
+	}
+	store := &Store{path: statePath, compile: compile, demo: demo, native: multi, sites: make(map[string]*siteState, len(ids))}
+	multi.Attach(store)
+
+	var document policyFile
+	file, err := os.Open(statePath)
+	initialize := errors.Is(err, os.ErrNotExist)
+	if initialize {
+		document = policyFile{SchemaVersion: 2, Sites: make(map[string][]Revision, len(ids))}
+	} else {
+		if err != nil {
+			return nil, errors.New("cannot open policy file")
+		}
+		data, readErr := io.ReadAll(io.LimitReader(file, maxStateBytes+1))
+		closeErr := file.Close()
+		if readErr != nil || closeErr != nil || len(data) > maxStateBytes || decodeStrict(bytes.NewReader(data), &document) != nil {
+			return nil, errors.New("cannot decode policy file")
+		}
+		if document.SchemaVersion != 2 || document.Sites == nil {
+			return nil, errors.New("unsupported multi-site policy file schema")
+		}
+	}
+
+	now := time.Now().UTC()
+	changed := initialize
+	for _, id := range ids {
+		if !sitePattern.MatchString(id) {
+			continue
+		}
+		if len(document.Sites) >= maxSites && document.Sites[id] == nil {
+			continue
+		}
+		if _, exists := document.Sites[id]; !exists {
+			p := Policy{SchemaVersion: 2, Mode: "detect-only"}.normalized()
+			document.Sites[id] = []Revision{{Version: 1, CreatedAt: now, Operation: "initialize", Policy: p}}
+			changed = true
+		}
+	}
+	if len(document.Sites) == 0 {
+		return nil, errors.New("no valid sites configured")
+	}
+
+	revisions := make(map[string]Revision, len(document.Sites))
+	for id, history := range document.Sites {
+		if !sitePattern.MatchString(id) || len(history) == 0 || len(history) > maxHistory {
+			return nil, fmt.Errorf("invalid policy history for %s", id)
+		}
+		for i := range history {
+			if err := history[i].Policy.Validate(); err != nil {
+				return nil, fmt.Errorf("invalid stored policy for %s: %w", id, err)
+			}
+			history[i].Policy = history[i].Policy.normalized()
+		}
+		store.sites[id] = &siteState{history: history}
+		revisions[id] = history[len(history)-1]
+	}
+
+	if changed {
+		if err := store.persist(document); err != nil {
+			return nil, err
+		}
+	}
+	if err := multi.ActivateAll(revisions); err != nil {
+		return nil, fmt.Errorf("cannot activate multi-site policies: %w", err)
+	}
+	return store, nil
+}
+
+// SyncSites registers any newly discovered site IDs in detect-only mode,
+// persists the updated state file, and reactivates the shared native ruleset.
+func (s *Store) SyncSites(ids []string) (int, error) {
+	multi, ok := s.native.(NativeMultiRuntime)
+	if !ok {
+		return 0, errors.New("store does not use a multi-site native runtime")
+	}
+	s.edits.Lock()
+	defer s.edits.Unlock()
+
+	now := time.Now().UTC()
+	added := 0
+	var newIDs []string
+	s.mu.RLock()
+	currentCount := len(s.sites)
+	for _, id := range ids {
+		if !sitePattern.MatchString(id) {
+			continue
+		}
+		if _, exists := s.sites[id]; !exists && currentCount+len(newIDs) < maxSites {
+			if !slices.Contains(newIDs, id) {
+				newIDs = append(newIDs, id)
+			}
+		}
+	}
+	s.mu.RUnlock()
+	if len(newIDs) == 0 {
+		return 0, nil
+	}
+
+	doc := policyFile{SchemaVersion: 2, Sites: make(map[string][]Revision, currentCount+len(newIDs))}
+	revisions := make(map[string]Revision, currentCount+len(newIDs))
+	s.mu.RLock()
+	for id, st := range s.sites {
+		doc.Sites[id] = st.history
+		revisions[id] = st.history[len(st.history)-1]
+	}
+	s.mu.RUnlock()
+
+	for _, id := range newIDs {
+		p := Policy{SchemaVersion: 2, Mode: "detect-only"}.normalized()
+		rev := Revision{Version: 1, CreatedAt: now, Operation: "initialize", Policy: p}
+		doc.Sites[id] = []Revision{rev}
+		revisions[id] = rev
+		added++
+	}
+	if err := s.persist(doc); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	for _, id := range newIDs {
+		s.sites[id] = &siteState{history: doc.Sites[id]}
+	}
+	s.mu.Unlock()
+	if err := multi.ActivateAll(revisions); err != nil {
+		return added, err
+	}
+	return added, nil
+}
+
+// SiteProtection returns a copy of the active Protection settings and mode for
+// siteID (falling back to "default" when siteID is unknown).
+func (s *Store) SitePolicy(siteID string) (string, Policy, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if st := s.sites[siteID]; st != nil && len(st.history) > 0 {
+		return siteID, st.history[len(st.history)-1].Policy, true
+	}
+	if st := s.sites["default"]; st != nil && len(st.history) > 0 {
+		return "default", st.history[len(st.history)-1].Policy, true
+	}
+	return "", Policy{}, false
+}

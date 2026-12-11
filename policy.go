@@ -53,7 +53,7 @@ type engine interface {
 }
 
 const (
-	maxSites      = 32
+	maxSites      = 256
 	maxHistory    = 16
 	maxExceptions = 64
 	maxEvents     = 256
@@ -95,8 +95,11 @@ func (p Policy) Validate() error {
 			return err
 		}
 	}
-	if p.Mode != "detect-only" && p.Mode != "enforce" {
-		return errors.New("select detect-only or enforce")
+	if p.Mode != "detect-only" && p.Mode != "enforce" && p.Mode != "bypass" {
+		return errors.New("select bypass, detect-only, or enforce")
+	}
+	if p.SchemaVersion == 1 && p.Mode == "bypass" {
+		return errors.New("bypass mode requires policy schema version 2")
 	}
 	if len(p.Exceptions) > maxExceptions {
 		return errors.New("at most 64 exceptions are allowed")

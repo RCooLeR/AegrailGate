@@ -1,0 +1,33 @@
+#!/command/with-contenv bash
+set -e
+
+mkdir -p /data/aegrail-gate /var/lib/aegrail-gate/npm
+
+ARGS=(
+  serve-npm
+  -state "${AEGRAIL_GATE_STATE_PATH:-/data/aegrail-gate/policy.json}"
+  -rules-dir "/var/lib/aegrail-gate/npm"
+  -bundle "/etc/aegrail-gate/rules"
+  -npm-data "/data/nginx"
+  -admin-listen "${AEGRAIL_GATE_ADMIN_LISTEN:-127.0.0.1:9090}"
+  -admin-origin "${AEGRAIL_GATE_ADMIN_ORIGIN:-http://127.0.0.1:9090}"
+  -event-sink "${AEGRAIL_GATE_EVENT_SINK:-/data/aegrail-gate/gate-events.jsonl}"
+)
+
+if [ -n "${AEGRAIL_GATE_REQUEST_HISTORY_DIR:-}" ]; then
+  ARGS+=(-request-history-dir "$AEGRAIL_GATE_REQUEST_HISTORY_DIR")
+fi
+
+if [ -n "${AEGRAIL_GATE_IP_FEED_URL:-}" ]; then
+  ARGS+=(-ip-feed-url "$AEGRAIL_GATE_IP_FEED_URL")
+fi
+
+if [ "${AEGRAIL_GATE_LOCAL_ADMIN:-false}" = "true" ]; then
+  ARGS+=(-local-admin)
+fi
+
+if [ "${AEGRAIL_GATE_DEMO_MARKER:-false}" = "true" ]; then
+  ARGS+=(-demo-marker)
+fi
+
+exec /usr/local/bin/aegrail-nginx "${ARGS[@]}"

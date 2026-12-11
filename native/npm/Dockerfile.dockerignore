@@ -1,0 +1,20 @@
+# Only source and NPM native assets enter the build context.
+**
+!go.mod
+!go.sum
+!*.go
+!admin.html
+!cmd/
+!cmd/**/
+!cmd/**/*.go
+!internal/
+!internal/**/
+!internal/**/*.go
+!licenses/
+!licenses/*
+!native/
+!native/npm/
+!native/npm/50-coraza.conf
+!native/npm/00-aegrail-gate.conf
+!native/npm/aegrail-gate-run
+**/*_test.go
