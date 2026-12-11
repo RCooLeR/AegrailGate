@@ -123,6 +123,11 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 			cfg = cfg.WithDirectives(fmt.Sprintf(`SecRule REQUEST_HEADERS:X-AegrailGate-Internal-Scope "@contains ,%d," "%s"`, index, actions))
 		}
 		cfg = cfg.WithDirectivesFromFile("@owasp_crs/*.conf")
+		// Coraza flattens JSON object keys with a leading "json." dot-prefix (e.g.
+		// json.secrets.api_key), which falsely matches dotfiles such as ".secrets" or
+		// ".env" in CRS 930120 (lfi-os-files.data). Keep 930120 active on all JSON
+		// values, query params, cookies, and non-JSON argument names.
+		cfg = cfg.WithDirectives(`SecRuleUpdateTargetById 930120 "!ARGS_NAMES:/^json\./"`)
 		if demo {
 			cfg = cfg.WithDirectives(`SecRule REQUEST_HEADERS:X-AegrailGate-Demo "@streq marker" "id:100001,phase:1,deny,status:403,nolog"`)
 		}

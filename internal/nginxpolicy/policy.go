@@ -110,6 +110,9 @@ SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS
 	// The Apache dummy-connection rules can turn off all CRS inspection and
 	// auditing based on loopback source and Apache-specific request patterns.
 	config.WriteString("SecRuleRemoveById 905100-905110\n")
+	// Coraza flattens JSON keys with a "json." dot-prefix (e.g. json.secrets.*),
+	// falsely matching dotfiles in CRS 930120. Keep 930120 on JSON values and all other inputs.
+	config.WriteString("SecRuleUpdateTargetById 930120 \"!ARGS_NAMES:/^json\\./\"\n")
 	// Keep the engine on to enforce the parser guards and request body limits.
 	// In detect-only, the pinned CRS anomaly verdicts record matches and pass.
 	if p.Mode == "detect-only" {

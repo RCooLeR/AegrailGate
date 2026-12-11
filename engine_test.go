@@ -181,8 +181,9 @@ func TestAllowedMethodsRESTAndMethodEnforcement(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	msBody := `{"clarity_project_id":"zpeq5wrbd0","clarity_api_token":"tok_example_12345","bing_site_url":"https://brumbel.com/","bing_api_key":"abcdef0123456789"}`
-	googleBody := `{"auth_mode":"service_account","property_id":"567789054","site_url":"sc-domain:pressprout.org","pagespeed_api_key":"AIzaSyExampleKey123456","service_account_json":"{\"type\":\"service_account\",\"project_id\":\"brumbel-com\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtest\\n-----END PRIVATE KEY-----\\n\",\"client_email\":\"brumbel-analytics@brumbel-com.iam.gserviceaccount.com\",\"token_uri\":\"https://oauth2.googleapis.com/token\"}"}`
+	msBody := `{"enabled":true,"config":{"bing_enabled":true,"bing_site_url":"https://brumbel.com/"},"secrets":{"clarity_api_token":"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig_abc","bing_api_key":"abcdef0123456789abcdef0123456789"}}`
+	googleBody := `{"enabled":true,"config":{"auth_mode":"service_account","ga4_property_id":"567789054","search_console_site_url":"sc-domain:pressprout.org"},"secrets":{"pagespeed_api_key":"AIzaSyExampleKey123456","service_account_json":"{\"type\":\"service_account\",\"project_id\":\"brumbel-com\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtest\\n-----END PRIVATE KEY-----\\n\",\"client_email\":\"brumbel-analytics@brumbel-com.iam.gserviceaccount.com\",\"token_uri\":\"https://oauth2.googleapis.com/token\"}"}}`
+	lfiJSONBody := `{"path":"../../.secrets"}`
 
 	for _, tc := range []struct {
 		name   string
@@ -196,6 +197,7 @@ func TestAllowedMethodsRESTAndMethodEnforcement(t *testing.T) {
 		{"patch-json", http.MethodPatch, "/api/v1/site/general", `{"title":"Brumbel"}`, 204},
 		{"delete-resource", http.MethodDelete, "/api/v1/analytics/integrations/microsoft", "", 204},
 		{"propfind-blocked", "PROPFIND", "/api/v1/analytics/integrations/microsoft", "", 403},
+		{"json-lfi-value-blocked", http.MethodPost, "/api/v1/search", lfiJSONBody, 403},
 	} {
 		if got := send(tc.method, tc.path, tc.body); got != tc.want {
 			t.Errorf("%s (%s %s) = %d, want %d", tc.name, tc.method, tc.path, got, tc.want)

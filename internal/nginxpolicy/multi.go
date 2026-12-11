@@ -151,6 +151,9 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 		fmt.Fprintf(&config, "Include %q\n", path.Join(bundlePath, name))
 	}
 	config.WriteString("SecRuleRemoveById 905100-905110\n")
+	// Coraza flattens JSON keys with a "json." dot-prefix (e.g. json.secrets.*),
+	// falsely matching dotfiles in CRS 930120. Keep 930120 on JSON values and all other inputs.
+	config.WriteString("SecRuleUpdateTargetById 930120 \"!ARGS_NAMES:/^json\\./\"\n")
 	// Replace CRS inbound blocking rules 949110-949111 with mode-aware blocking:
 	// detect-only records matches and passes; enforce returns 403 when score >= threshold.
 	config.WriteString("SecRuleUpdateActionById 949110-949111 \"pass\"\n")
