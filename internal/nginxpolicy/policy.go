@@ -57,12 +57,13 @@ func Render(p gate.Policy, bundlePath string, demo bool) ([]byte, error) {
 
 	var config strings.Builder
 	fmt.Fprintf(&config, "Include %q\n", path.Join(bundlePath, "@coraza.conf-recommended"))
-	config.WriteString(`SecRuleEngine On
+	fmt.Fprintf(&config, `SecRuleEngine On
 SecAuditEngine On
 SecAuditLogType Aegrail
 SecAuditLogParts AKZ
 SecAuditLog /tmp/aegrail-nginx-traffic.sock
 SecDebugLogLevel 0
+SecArgumentsLimit %d
 SecRequestBodyAccess On
 SecRequestBodyLimit 1048576
 SecRequestBodyInMemoryLimit 1048576
@@ -70,7 +71,7 @@ SecRequestBodyLimitAction Reject
 SecResponseBodyAccess Off
 SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:415,nolog,auditlog"
 SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS:Trailer "@rx .+" "id:1190002,phase:1,t:none,deny,status:415,nolog,auditlog"
-`)
+`, gate.CRSArgumentsLimit)
 	modeAction := "pass"
 	if p.Mode == "enforce" {
 		modeAction = "deny,status:403"
@@ -78,7 +79,7 @@ SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS
 	renderGuard(&config, nativeaudit.GuardKey(p.Protection), p.Mode == "enforce")
 	fmt.Fprintf(&config, "Include %q\n", path.Join(bundlePath, "@crs-setup.conf.example"))
 	blockingLevel := max(1, p.ParanoiaLevel)
-	fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',setvar:'tx.allowed_methods=|GET| |HEAD| |POST| |PUT| |PATCH| |DELETE| |OPTIONS|'\"\n", blockingLevel)
+	fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',%s\"\n", blockingLevel, gate.CRSBaselineInitActions())
 	for index, exception := range p.Exceptions {
 		fmt.Fprintf(&config, "SecRule REQUEST_METHOD \"@streq %s\" \"id:%d,phase:1,pass,t:none,nolog,chain\"\n", exception.Method, 1100001+index)
 		uriPattern := fmt.Sprintf("^%s(?:[?].*)?$", regexp.QuoteMeta(exception.Route))
@@ -110,9 +111,7 @@ SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS
 	// The Apache dummy-connection rules can turn off all CRS inspection and
 	// auditing based on loopback source and Apache-specific request patterns.
 	config.WriteString("SecRuleRemoveById 905100-905110\n")
-	// Coraza flattens JSON keys with a "json." dot-prefix (e.g. json.secrets.*),
-	// falsely matching dotfiles in CRS 930120. Keep 930120 on JSON values and all other inputs.
-	config.WriteString("SecRuleUpdateTargetById 930120 \"!ARGS_NAMES:/^json\\./\"\n")
+	config.WriteString(gate.CRSBaselinePostDirectives())
 	// Keep the engine on to enforce the parser guards and request body limits.
 	// In detect-only, the pinned CRS anomaly verdicts record matches and pass.
 	if p.Mode == "detect-only" {

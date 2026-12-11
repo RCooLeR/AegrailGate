@@ -102,9 +102,9 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 		}
 	}
 	makeWAF := func() (coraza.WAF, error) {
-		directives := fmt.Sprintf("SecRuleEngine On\nSecAuditEngine Off\nSecDebugLogLevel 0\nSecRequestBodyAccess On\nSecRequestBodyLimit %d\nSecRequestBodyInMemoryLimit %d\nSecRequestBodyLimitAction Reject\nSecResponseBodyAccess Off\n", maxBody, maxBody)
+		directives := fmt.Sprintf("SecRuleEngine On\nSecAuditEngine Off\nSecDebugLogLevel 0\nSecArgumentsLimit %d\nSecRequestBodyAccess On\nSecRequestBodyLimit %d\nSecRequestBodyInMemoryLimit %d\nSecRequestBodyLimitAction Reject\nSecResponseBodyAccess Off\n", CRSArgumentsLimit, maxBody, maxBody)
 		cfg := coraza.NewWAFConfig().WithRootFS(ruleFS{mergefs.Merge(coreruleset.FS, corazaconf.FS)}).WithDirectivesFromFile("@coraza.conf-recommended").WithDirectives(directives).WithDirectivesFromFile("@crs-setup.conf.example")
-		cfg = cfg.WithDirectives(fmt.Sprintf(`SecAction "id:1100000,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d',setvar:'tx.allowed_methods=|GET| |HEAD| |POST| |PUT| |PATCH| |DELETE| |OPTIONS|'"`, level, level))
+		cfg = cfg.WithDirectives(fmt.Sprintf(`SecAction "id:1100000,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d',%s"`, level, level, CRSBaselineInitActions()))
 		for i, k := range order {
 			index := i + 1
 			if k.prefix {
@@ -123,11 +123,7 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 			cfg = cfg.WithDirectives(fmt.Sprintf(`SecRule REQUEST_HEADERS:X-AegrailGate-Internal-Scope "@contains ,%d," "%s"`, index, actions))
 		}
 		cfg = cfg.WithDirectivesFromFile("@owasp_crs/*.conf")
-		// Coraza flattens JSON object keys with a leading "json." dot-prefix (e.g.
-		// json.secrets.api_key), which falsely matches dotfiles such as ".secrets" or
-		// ".env" in CRS 930120 (lfi-os-files.data). Keep 930120 active on all JSON
-		// values, query params, cookies, and non-JSON argument names.
-		cfg = cfg.WithDirectives(`SecRuleUpdateTargetById 930120 "!ARGS_NAMES:/^json\./"`)
+		cfg = cfg.WithDirectives(CRSBaselinePostDirectives())
 		if demo {
 			cfg = cfg.WithDirectives(`SecRule REQUEST_HEADERS:X-AegrailGate-Demo "@streq marker" "id:100001,phase:1,deny,status:403,nolog"`)
 		}

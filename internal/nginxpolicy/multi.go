@@ -44,19 +44,20 @@ func RenderMultiSite(policies map[string]gate.Policy, bundlePath string, demo bo
 	// Use ProcessPartial for request bodies in NPM multi-site mode so legitimate
 	// large uploads (e.g. 128m media/e-commerce uploads) are never blocked while
 	// still inspecting headers, queries, and the first 1 MiB of request bodies.
-	config.WriteString(`SecRuleEngine On
+	fmt.Fprintf(&config, `SecRuleEngine On
 SecAuditEngine On
 SecAuditLogType Aegrail
 SecAuditLogParts AKZ
 SecAuditLog /tmp/aegrail-nginx-traffic.sock
 SecDebugLogLevel 0
+SecArgumentsLimit %d
 SecRequestBodyAccess On
 SecRequestBodyLimit 1048576
 SecRequestBodyInMemoryLimit 1048576
 SecRequestBodyLimitAction ProcessPartial
 SecResponseBodyAccess Off
 SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:415,nolog,auditlog"
-`)
+`, gate.CRSArgumentsLimit)
 
 	fmt.Fprintf(&config, "Include %q\n", path.Join(bundlePath, "@crs-setup.conf.example"))
 
@@ -70,9 +71,9 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 		}
 	}
 	if defaultMode == "bypass" {
-		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=bypass',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',setvar:'tx.allowed_methods=|GET| |HEAD| |POST| |PUT| |PATCH| |DELETE| |OPTIONS|'\"\n", defaultPL)
+		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=bypass',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',%s\"\n", defaultPL, gate.CRSBaselineInitActions())
 	} else {
-		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=%s',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',setvar:'tx.allowed_methods=|GET| |HEAD| |POST| |PUT| |PATCH| |DELETE| |OPTIONS|'\"\n", defaultMode, defaultPL)
+		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=%s',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',%s\"\n", defaultMode, defaultPL, gate.CRSBaselineInitActions())
 	}
 
 	// Dynamic per-Host phase:1 dispatch rules (IDs 1300000+ never collide with CRS or Gate core IDs).
@@ -151,9 +152,7 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 		fmt.Fprintf(&config, "Include %q\n", path.Join(bundlePath, name))
 	}
 	config.WriteString("SecRuleRemoveById 905100-905110\n")
-	// Coraza flattens JSON keys with a "json." dot-prefix (e.g. json.secrets.*),
-	// falsely matching dotfiles in CRS 930120. Keep 930120 on JSON values and all other inputs.
-	config.WriteString("SecRuleUpdateTargetById 930120 \"!ARGS_NAMES:/^json\\./\"\n")
+	config.WriteString(gate.CRSBaselinePostDirectives())
 	// Replace CRS inbound blocking rules 949110-949111 with mode-aware blocking:
 	// detect-only records matches and passes; enforce returns 403 when score >= threshold.
 	config.WriteString("SecRuleUpdateActionById 949110-949111 \"pass\"\n")

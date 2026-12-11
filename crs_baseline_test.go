@@ -1,0 +1,143 @@
+package gate
+
+import (
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	coreruleset "github.com/corazawaf/coraza-coreruleset/crs/v4"
+)
+
+func TestCRSBaselineOverridesMatchBundledCRS(t *testing.T) {
+	overrides := crsUTF8ToUnicodeOverrides()
+	if len(overrides) < 25 {
+		t.Fatalf("expected >= 25 utf8toUnicode CRS overrides, got %d", len(overrides))
+	}
+	seen := make(map[int]string, len(overrides))
+	for _, ov := range overrides {
+		if strings.Contains(strings.ToLower(ov.transforms), "utf8tounicode") {
+			t.Fatalf("rule %d override still contains utf8toUnicode: %s", ov.id, ov.transforms)
+		}
+		if !strings.HasPrefix(ov.transforms, "t:none,t:urlDecodeUni") {
+			t.Fatalf("rule %d override missing expected t:none,t:urlDecodeUni prefix: %s", ov.id, ov.transforms)
+		}
+		seen[ov.id] = ov.transforms
+	}
+	for _, mustInclude := range []int{930110, 930120, 930130, 930140, 933200, 941100, 941110, 942100, 942120} {
+		if _, ok := seen[mustInclude]; !ok {
+			t.Errorf("expected CRS rule %d in utf8toUnicode overrides", mustInclude)
+		}
+	}
+
+	// Guard against future CRS updates adding chained utf8toUnicode rules that
+	// SecRuleUpdateActionById alone cannot update on inner chain links.
+	files, err := fs.Glob(coreruleset.FS, "@owasp_crs/REQUEST-*.conf")
+	if err != nil {
+		t.Fatalf("glob CRS rules: %v", err)
+	}
+	for _, name := range files {
+		data, err := fs.ReadFile(coreruleset.FS, name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		for _, directive := range bundledDirectives(data) {
+			if strings.Contains(strings.ToLower(directive), "t:utf8tounicode") && strings.Contains(directive, "chain") {
+				t.Fatalf("bundled CRS rule in %s uses both t:utf8toUnicode and chain: %s", name, directive)
+			}
+		}
+	}
+
+	initActions := CRSBaselineInitActions()
+	if strings.Contains(initActions, " .com/") || strings.Contains(initActions, "=.com/") {
+		t.Fatalf("CRSBaselineInitActions still restricts .com/: %s", initActions)
+	}
+	for _, mustKeep := range []string{".bak/", ".sql/", ".sh/", ".key/", ".pem/", ".tfstate/"} {
+		if !strings.Contains(initActions, mustKeep) {
+			t.Errorf("CRSBaselineInitActions missing restricted extension %s", mustKeep)
+		}
+	}
+}
+
+func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
+	e, err := compilePolicy(Policy{SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 1})
+	if err != nil {
+		t.Fatalf("compilePolicy: %v", err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.serve("site", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }), w, r, func(Event) {})
+	}))
+	defer server.Close()
+
+	send := func(method, path, contentType, body string) int {
+		t.Helper()
+		req, err := http.NewRequest(method, server.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// Build a valid JSON document with >1000 flattened leaf arguments (exceeds
+	// Coraza's 1000 default, fits comfortably inside CRSArgumentsLimit=4096).
+	var bigJSON strings.Builder
+	bigJSON.WriteString(`{"blocks":[`)
+	for i := range 400 {
+		if i > 0 {
+			bigJSON.WriteByte(',')
+		}
+		fmt.Fprintf(&bigJSON, `{"id":%d,"type":"paragraph","text":"Block %d"}`, i, i)
+	}
+	bigJSON.WriteString(`]}`)
+
+	cases := []struct {
+		name        string
+		method      string
+		path        string
+		contentType string
+		body        string
+		want        int
+	}{
+		// Legitimate multilingual UTF-8 payloads that previously tripped CRS 942100/930110/941xxx
+		// via utf8toUnicode + urlDecodeUni high-byte truncation.
+		{"ua-neobov-ascii", http.MethodPut, "/api/v1/consent/settings", "application/json", `{"description":"необов'язкові файли cookie для аналітики сайту"}`, 204},
+		{"ua-neobov-typo", http.MethodPut, "/api/v1/consent/settings", "application/json", `{"description":"необов’язкові файли cookie для аналітики сайту"}`, 204},
+		{"ua-cyrillic-lfi-bytes", http.MethodPost, "/api/v1/articles", "application/json", `{"body":"ЯЮЮЯ та ЮЮЯ у звичайному тексті"}`, 204},
+		{"cjk-arabic-hebrew", http.MethodPost, "/api/v1/i18n", "application/json", `{"ja":"東京の動物病院へようこそ","zh":"欢迎来到宠物护理中心","ar":"مرحبا بكم في عيادة الحيوانات","he":"ברוכים הבאים למרפאה"}`, 204},
+
+		// Legitimate modern web REST paths, content types, and structured JSON sizes.
+		{"rest-dot-com-domain", http.MethodGet, "/api/v1/sites/example.com", "", "", 204},
+		{"csp-report", http.MethodPost, "/api/v1/csp-report", "application/csp-report", `{"csp-report":{"blocked-uri":"https://example.test/a.js"}}`, 204},
+		{"text-plain-beacon", http.MethodPost, "/api/v1/beacon", "text/plain", `event=pageview`, 204},
+		{"octet-stream-upload", http.MethodPost, "/api/v1/upload", "application/octet-stream", "binary-payload", 204},
+		{"large-json-blocks", http.MethodPut, "/api/v1/articles/42", "application/json", bigJSON.String(), 204},
+
+		// Real attacks and restricted files/types MUST remain blocked.
+		{"restricted-bak-blocked", http.MethodGet, "/backup/site.bak", "", "", 403},
+		{"restricted-sql-blocked", http.MethodGet, "/dump.sql", "", "", 403},
+		{"unlisted-content-type-blocked", http.MethodPost, "/api/v1/data", "application/x-unknown-probe", "abc", 403},
+		{"sqli-raw-blocked", http.MethodGet, "/?id=1%27%20OR%201%3D1--", "", "", 403},
+		{"sqli-iis-u-blocked", http.MethodGet, "/?id=1%u0027%20OR%201%3D1--", "", "", 403},
+		{"sqli-iis-fullwidth-blocked", http.MethodGet, "/?id=1%uff07%20OR%201%3D1--", "", "", 403},
+		{"xss-query-blocked", http.MethodGet, "/?s=%27alert(%27google%27);", "", "", 403},
+		{"xss-script-json-blocked", http.MethodPost, "/api/v1/articles", "application/json", `{"title":"<script>alert(1)</script>"}`, 403},
+		{"lfi-json-value-blocked", http.MethodPost, "/api/v1/search", "application/json", `{"path":"../../.secrets"}`, 403},
+		{"lfi-iis-u-blocked", http.MethodGet, "/?f=..%u2215..%u2215etc%u2215passwd", "", "", 403},
+	}
+
+	for _, tc := range cases {
+		if got := send(tc.method, tc.path, tc.contentType, tc.body); got != tc.want {
+			t.Errorf("%s (%s %s) = %d, want %d", tc.name, tc.method, tc.path, got, tc.want)
+		}
+	}
+}

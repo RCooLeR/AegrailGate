@@ -114,8 +114,13 @@ func TestRenderMultiSiteAllowsRESTMethodsAndBlocksUnsupported(t *testing.T) {
 		{"PUT", "/api/v1/analytics/integrations/google", googleBody, 200},
 		{"PATCH", "/api/v1/site/general", `{"title":"Example Site"}`, 200},
 		{"DELETE", "/api/v1/analytics/integrations/microsoft", "", 200},
+		{"PUT", "/api/v1/consent/settings", `{"description":"необов'язкові та необов’язкові файли cookie"}`, 200},
+		{"POST", "/api/v1/articles", `{"body":"ЯЮЮЯ — місто Київ","ja":"東京の動物病院へようこそ","ar":"مرحبا بكم"}`, 200},
+		{"GET", "/api/v1/sites/example.com", "", 200},
+		{"GET", "/backup.sql", "", 403},
 		{"PROPFIND", "/api/v1/analytics/integrations/microsoft", "", 403},
 		{"POST", "/api/v1/search", lfiJSONBody, 403},
+		{"GET", "/?id=1%u0027%20OR%201%3D1--", "", 403},
 	} {
 		if got := run(tc.method, tc.uri, tc.body); got != tc.want {
 			t.Errorf("%s %s = %d, want %d", tc.method, tc.uri, got, tc.want)
