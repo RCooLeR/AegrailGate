@@ -1,14 +1,14 @@
 # syntax=docker/dockerfile:1
-# Custom Nginx Proxy Manager (2.14.0 / OpenResty 1.27.1.2 on Debian Bookworm)
+# Custom Nginx Proxy Manager (2.17.1 / OpenResty 1.31.9.1 on Debian Trixie)
 # with AegrailGate's in-process Coraza WAF module and multi-site helper baked in.
 
-FROM golang:1.27.5-bookworm AS coraza-build
+FROM golang:1.27.5-trixie AS coraza-build
 ENV GOTOOLCHAIN=local GOWORK=off
 RUN apt-get update && \
     apt-get install -y --no-install-recommends build-essential libssl-dev libpcre2-dev zlib1g-dev perl curl ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
-ADD https://openresty.org/download/openresty-1.27.1.2.tar.gz /tmp/openresty.tar.gz
+ADD https://openresty.org/download/openresty-1.31.9.1.tar.gz /tmp/openresty.tar.gz
 ADD --checksum=sha256:85614a7fac0409e51e8142465cdddcaf9c9141b9adce43f744948a109967264c https://codeload.github.com/corazawaf/coraza-nginx/tar.gz/cadfea4debffbdf8f452d81edd094069d8ff3f3f /tmp/coraza-nginx.tar.gz
 ADD --checksum=sha256:e8aeca2cd5ce9b7ace2d4ad5ed15302bfd48381e50a007c38373b9b8eceacbbc https://codeload.github.com/corazawaf/libcoraza/tar.gz/2373441ac3535b2eb64d085c31bf4ca794655a87 /tmp/libcoraza.tar.gz
 
@@ -26,9 +26,9 @@ RUN set -e; \
         -o /usr/local/lib/libcoraza.so ./libcoraza && \
     install -D -m 0644 /usr/local/lib/libcoraza.h /usr/local/include/coraza/coraza.h
 
-# Build ngx_http_coraza_module.so against OpenResty 1.27.1.2's embedded nginx-1.27.1
-# matching NPM 2.14.0's --with-compat, --with-threads, and HTTP/2+HTTP/3 flags.
-WORKDIR /build/openresty/bundle/nginx-1.27.1
+# Build ngx_http_coraza_module.so against OpenResty 1.31.9.1's embedded nginx-1.31.9
+# matching NPM 2.17.1's --with-compat, --with-threads, and HTTP/2+HTTP/3 flags.
+WORKDIR /build/openresty/bundle/nginx-1.31.9
 RUN ./configure \
       --prefix=/etc/nginx/nginx \
       --sbin-path=/usr/sbin/nginx \
@@ -55,11 +55,11 @@ RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" \
         -o /usr/local/bin/aegrail-nginx ./cmd/aegrail-nginx && \
     /usr/local/bin/aegrail-nginx bundle -out /etc/aegrail-gate/rules
 
-FROM jc21/nginx-proxy-manager:2.14.0@sha256:2aa69b382a384b676c0d4f1d6f2eac40ecd478fcf7af1cfb3f9f1d3cd0c81e12
+FROM jc21/nginx-proxy-manager:2.17.1@sha256:d2af7b6fd844a03d20a4db93d0ec78391d66a87d71682ea84865bbb2493ad7de
 
 # Install libcoraza + ABI-matched ngx_http_coraza_module.so + AegrailGate helper & CRS bundle.
 COPY --from=coraza-build /usr/local/lib/libcoraza.so /usr/local/lib/libcoraza.so
-COPY --from=coraza-build /build/openresty/bundle/nginx-1.27.1/objs/ngx_http_coraza_module.so /usr/lib/nginx/modules/ngx_http_coraza_module.so
+COPY --from=coraza-build /build/openresty/bundle/nginx-1.31.9/objs/ngx_http_coraza_module.so /usr/lib/nginx/modules/ngx_http_coraza_module.so
 COPY --from=helper-build /usr/local/bin/aegrail-nginx /usr/local/bin/aegrail-nginx
 COPY --from=helper-build /etc/aegrail-gate/rules /etc/aegrail-gate/rules
 RUN ldconfig && mkdir -p /var/lib/aegrail-gate/npm /data/aegrail-gate
@@ -73,8 +73,9 @@ COPY native/npm/00-aegrail-gate.conf /etc/nginx/conf.d/00-aegrail-gate.conf
 RUN sed -i 's/real_ip_header X-Real-IP;/real_ip_header CF-Connecting-IP;/' /etc/nginx/nginx.conf
 
 # Keep NPM's own port 81 Admin UI and default catch-all bypassed from Coraza.
-RUN sed -i 's/server_name nginxproxymanager;/server_name nginxproxymanager;\n\tcoraza off;/' /etc/nginx/conf.d/production.conf && \
-    sed -i 's/server_name default-host.localhost;/server_name default-host.localhost;\n\tcoraza off;/' /etc/nginx/conf.d/default.conf || true
+RUN sed -i 's/server_name nginxproxymanager;/server_name nginxproxymanager;\n\tcoraza off;/' /etc/nginx/conf.d/production.conf.template && \
+    sed -i 's/server_name localhost-nginx-proxy-manager;/server_name localhost-nginx-proxy-manager;\n\tcoraza off;/' /etc/nginx/conf.d/default.conf && \
+    sed -i 's/server_name localhost;/server_name localhost;\n\tcoraza off;/' /etc/nginx/conf.d/default.conf
 
 # Emit per-request syslog telemetry + origin status header from every NPM proxy host.
 RUN printf '\naccess_log syslog:server=unix:/tmp/aegrail-nginx-traffic.sock,nohostname,tag=gate aegrail_gate;\nproxy_hide_header X-Aegrail-Origin-Status;\nadd_header X-Aegrail-Origin-Status $upstream_status always;\nadd_header X-Request-ID $request_id always;\n' >> /etc/nginx/conf.d/include/proxy.conf
