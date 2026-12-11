@@ -70,9 +70,9 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 		}
 	}
 	if defaultMode == "bypass" {
-		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=bypass',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4'\"\n", defaultPL)
+		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=bypass',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',setvar:'tx.allowed_methods=|GET| |HEAD| |POST| |PUT| |PATCH| |DELETE| |OPTIONS|'\"\n", defaultPL)
 	} else {
-		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=%s',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4'\"\n", defaultMode, defaultPL)
+		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=%s',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',setvar:'tx.allowed_methods=|GET| |HEAD| |POST| |PUT| |PATCH| |DELETE| |OPTIONS|'\"\n", defaultMode, defaultPL)
 	}
 
 	// Dynamic per-Host phase:1 dispatch rules (IDs 1300000+ never collide with CRS or Gate core IDs).

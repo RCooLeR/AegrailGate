@@ -104,7 +104,7 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 	makeWAF := func() (coraza.WAF, error) {
 		directives := fmt.Sprintf("SecRuleEngine On\nSecAuditEngine Off\nSecDebugLogLevel 0\nSecRequestBodyAccess On\nSecRequestBodyLimit %d\nSecRequestBodyInMemoryLimit %d\nSecRequestBodyLimitAction Reject\nSecResponseBodyAccess Off\n", maxBody, maxBody)
 		cfg := coraza.NewWAFConfig().WithRootFS(ruleFS{mergefs.Merge(coreruleset.FS, corazaconf.FS)}).WithDirectivesFromFile("@coraza.conf-recommended").WithDirectives(directives).WithDirectivesFromFile("@crs-setup.conf.example")
-		cfg = cfg.WithDirectives(fmt.Sprintf(`SecAction "id:1100000,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d'"`, level, level))
+		cfg = cfg.WithDirectives(fmt.Sprintf(`SecAction "id:1100000,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d',setvar:'tx.allowed_methods=|GET| |HEAD| |POST| |PUT| |PATCH| |DELETE| |OPTIONS|'"`, level, level))
 		for i, k := range order {
 			index := i + 1
 			if k.prefix {

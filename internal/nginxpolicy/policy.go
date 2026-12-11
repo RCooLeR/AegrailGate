@@ -78,7 +78,7 @@ SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS
 	renderGuard(&config, nativeaudit.GuardKey(p.Protection), p.Mode == "enforce")
 	fmt.Fprintf(&config, "Include %q\n", path.Join(bundlePath, "@crs-setup.conf.example"))
 	blockingLevel := max(1, p.ParanoiaLevel)
-	fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4'\"\n", blockingLevel)
+	fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',setvar:'tx.allowed_methods=|GET| |HEAD| |POST| |PUT| |PATCH| |DELETE| |OPTIONS|'\"\n", blockingLevel)
 	for index, exception := range p.Exceptions {
 		fmt.Fprintf(&config, "SecRule REQUEST_METHOD \"@streq %s\" \"id:%d,phase:1,pass,t:none,nolog,chain\"\n", exception.Method, 1100001+index)
 		uriPattern := fmt.Sprintf("^%s(?:[?].*)?$", regexp.QuoteMeta(exception.Route))
