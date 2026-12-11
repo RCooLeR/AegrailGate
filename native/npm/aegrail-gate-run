@@ -1,7 +1,12 @@
 #!/command/with-contenv bash
 set -e
 
-mkdir -p /data/aegrail-gate /var/lib/aegrail-gate/npm
+mkdir -p /data/aegrail-gate /var/lib/aegrail-gate/npm /data/nginx/custom
+
+GATE_SYSLOG_LINE='access_log syslog:server=unix:/tmp/aegrail-nginx-traffic.sock,nohostname,tag=gate aegrail_gate;'
+if [ ! -f /data/nginx/custom/server_proxy.conf ] || ! grep -qF "$GATE_SYSLOG_LINE" /data/nginx/custom/server_proxy.conf; then
+  printf '\n# AegrailGate server-level telemetry (additive alongside NPM proxy-host access logs)\n%s\n' "$GATE_SYSLOG_LINE" >> /data/nginx/custom/server_proxy.conf
+fi
 
 ARGS=(
   serve-npm

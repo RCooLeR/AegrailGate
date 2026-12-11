@@ -77,8 +77,12 @@ RUN sed -i 's/server_name nginxproxymanager;/server_name nginxproxymanager;\n\tc
     sed -i 's/server_name localhost-nginx-proxy-manager;/server_name localhost-nginx-proxy-manager;\n\tcoraza off;/' /etc/nginx/conf.d/default.conf && \
     sed -i 's/server_name localhost;/server_name localhost;\n\tcoraza off;/' /etc/nginx/conf.d/default.conf
 
-# Emit per-request syslog telemetry + origin status header from every NPM proxy host.
-RUN printf '\naccess_log syslog:server=unix:/tmp/aegrail-nginx-traffic.sock,nohostname,tag=gate aegrail_gate;\nproxy_hide_header X-Aegrail-Origin-Status;\nadd_header X-Aegrail-Origin-Status $upstream_status always;\nadd_header X-Request-ID $request_id always;\n' >> /etc/nginx/conf.d/include/proxy.conf
+# Emit origin status + request ID headers from every NPM proxy host.
+# Do NOT place access_log inside proxy.conf (which is included inside location /):
+# Nginx suppresses server-level access_log (/data/logs/proxy-host-*_access.log)
+# whenever a child location block defines its own access_log. The syslog
+# access_log is instead ensured at server level via /data/nginx/custom/server_proxy.conf.
+RUN printf '\nproxy_hide_header X-Aegrail-Origin-Status;\nadd_header X-Aegrail-Origin-Status $upstream_status always;\nadd_header X-Request-ID $request_id always;\n' >> /etc/nginx/conf.d/include/proxy.conf
 
 # Seed a clean initial detect-only rules.conf and verify OpenResty loads
 # ngx_http_coraza_module.so + libcoraza.so cleanly with zero ABI mismatch.
