@@ -102,8 +102,8 @@ func TestRenderMultiSiteAllowsRESTMethodsAndBlocksUnsupported(t *testing.T) {
 		return 200
 	}
 
-	msBody := `{"enabled":true,"config":{"bing_enabled":true,"bing_site_url":"https://brumbel.com/"},"secrets":{"clarity_api_token":"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig_abc","bing_api_key":"abcdef0123456789abcdef0123456789"}}`
-	googleBody := `{"enabled":true,"config":{"auth_mode":"service_account","ga4_property_id":"567789054","search_console_site_url":"sc-domain:pressprout.org"},"secrets":{"pagespeed_api_key":"AIzaSyExampleKey123456","service_account_json":"{\"type\":\"service_account\",\"project_id\":\"brumbel-com\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtest\\n-----END PRIVATE KEY-----\\n\",\"client_email\":\"brumbel-analytics@brumbel-com.iam.gserviceaccount.com\",\"token_uri\":\"https://oauth2.googleapis.com/token\"}"}}`
+	msBody := `{"enabled":true,"config":{"bing_enabled":true,"bing_site_url":"https://example.com/"},"secrets":{"clarity_api_token":"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig_abc","bing_api_key":"abcdef0123456789abcdef0123456789"}}`
+	googleBody := `{"enabled":true,"config":{"auth_mode":"service_account","ga4_property_id":"123456789","search_console_site_url":"sc-domain:example.org"},"secrets":{"pagespeed_api_key":"AIzaSyExampleKey123456","service_account_json":"{\"type\":\"service_account\",\"project_id\":\"example-project\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtest\\n-----END PRIVATE KEY-----\\n\",\"client_email\":\"analytics@example-project.iam.gserviceaccount.com\",\"token_uri\":\"https://oauth2.googleapis.com/token\"}"}}`
 	lfiJSONBody := `{"path":"../../.secrets"}`
 
 	for _, tc := range []struct {
@@ -112,7 +112,7 @@ func TestRenderMultiSiteAllowsRESTMethodsAndBlocksUnsupported(t *testing.T) {
 	}{
 		{"PUT", "/api/v1/analytics/integrations/microsoft", msBody, 200},
 		{"PUT", "/api/v1/analytics/integrations/google", googleBody, 200},
-		{"PATCH", "/api/v1/site/general", `{"title":"Brumbel"}`, 200},
+		{"PATCH", "/api/v1/site/general", `{"title":"Example Site"}`, 200},
 		{"DELETE", "/api/v1/analytics/integrations/microsoft", "", 200},
 		{"PROPFIND", "/api/v1/analytics/integrations/microsoft", "", 403},
 		{"POST", "/api/v1/search", lfiJSONBody, 403},
