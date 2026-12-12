@@ -277,10 +277,17 @@ func (s *Store) Middleware(siteID string, next http.Handler) http.Handler {
 	})
 }
 
+func (s *Store) siteState(id string) *siteState {
+	s.mu.RLock()
+	site := s.sites[id]
+	s.mu.RUnlock()
+	return site
+}
+
 func (s *Store) change(siteID string, expected int64, action string, policy Policy) error {
 	s.edits.Lock()
 	defer s.edits.Unlock()
-	site := s.sites[siteID]
+	site := s.siteState(siteID)
 	if site == nil {
 		return errSite
 	}
@@ -321,10 +328,14 @@ func (s *Store) change(siteID string, expected int64, action string, policy Poli
 	}
 	revision := Revision{last.Version + 1, time.Now().UTC(), action, policy}
 	next := appendRevision(history, revision)
+	s.mu.RLock()
 	doc := policyFile{2, make(map[string][]Revision, len(s.sites))}
+	prevRevs := make(map[string]Revision, len(s.sites))
 	for id, item := range s.sites {
 		doc.Sites[id] = item.history
+		prevRevs[id] = item.history[len(item.history)-1]
 	}
+	s.mu.RUnlock()
 	doc.Sites[siteID] = next
 	if multi, ok := s.native.(NativeMultiRuntime); ok {
 		revs := make(map[string]Revision, len(doc.Sites))
@@ -340,9 +351,15 @@ func (s *Store) change(siteID string, expected int64, action string, policy Poli
 		}
 	}
 	if err := s.persist(doc); err != nil {
-		if s.native != nil {
+		if multi, ok := s.native.(NativeMultiRuntime); ok {
+			if restoreErr := multi.ActivateAll(prevRevs); restoreErr != nil {
+				multi.Stop()
+				return fmt.Errorf("%w (multi-site rollback failed: %v)", err, restoreErr)
+			}
+		} else if s.native != nil {
 			if restoreErr := s.native.Activate(last); restoreErr != nil {
 				s.native.Stop()
+				return fmt.Errorf("%w (rollback failed: %v)", err, restoreErr)
 			}
 		}
 		return err

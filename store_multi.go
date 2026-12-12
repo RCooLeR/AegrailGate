@@ -18,7 +18,6 @@ func loadStoreFlexible(statePath string, ids []string, compile func(Policy) (eng
 		return nil, errors.New("configure a policy file and 1 to 256 sites")
 	}
 	store := &Store{path: statePath, compile: compile, demo: demo, native: multi, sites: make(map[string]*siteState, len(ids))}
-	multi.Attach(store)
 
 	var document policyFile
 	file, err := os.Open(statePath)
@@ -78,6 +77,8 @@ func loadStoreFlexible(statePath string, ids []string, compile func(Policy) (eng
 			return nil, err
 		}
 	}
+	// Publish the fully initialized site map only after all entries exist.
+	multi.Attach(store)
 	if err := multi.ActivateAll(revisions); err != nil {
 		return nil, fmt.Errorf("cannot activate multi-site policies: %w", err)
 	}
@@ -85,17 +86,24 @@ func loadStoreFlexible(statePath string, ids []string, compile func(Policy) (eng
 }
 
 // SyncSites registers any newly discovered site IDs in detect-only mode,
-// persists the updated state file, and reactivates the shared native ruleset.
+// activates the shared native ruleset, persists the updated state file, and
+// publishes the new sites only after confirmation.
 func (s *Store) SyncSites(ids []string) (int, error) {
+	added, err := s.SyncSitesAdded(ids)
+	return len(added), err
+}
+
+// SyncSitesAdded registers any newly discovered site IDs and returns the list
+// of newly activated host IDs so adapters can apply per-host setup immediately.
+func (s *Store) SyncSitesAdded(ids []string) ([]string, error) {
 	multi, ok := s.native.(NativeMultiRuntime)
 	if !ok {
-		return 0, errors.New("store does not use a multi-site native runtime")
+		return nil, errors.New("store does not use a multi-site native runtime")
 	}
 	s.edits.Lock()
 	defer s.edits.Unlock()
 
 	now := time.Now().UTC()
-	added := 0
 	var newIDs []string
 	s.mu.RLock()
 	currentCount := len(s.sites)
@@ -111,15 +119,18 @@ func (s *Store) SyncSites(ids []string) (int, error) {
 	}
 	s.mu.RUnlock()
 	if len(newIDs) == 0 {
-		return 0, nil
+		return nil, nil
 	}
 
 	doc := policyFile{SchemaVersion: 2, Sites: make(map[string][]Revision, currentCount+len(newIDs))}
 	revisions := make(map[string]Revision, currentCount+len(newIDs))
+	prevRevisions := make(map[string]Revision, currentCount)
 	s.mu.RLock()
 	for id, st := range s.sites {
 		doc.Sites[id] = st.history
-		revisions[id] = st.history[len(st.history)-1]
+		rev := st.history[len(st.history)-1]
+		revisions[id] = rev
+		prevRevisions[id] = rev
 	}
 	s.mu.RUnlock()
 
@@ -128,20 +139,23 @@ func (s *Store) SyncSites(ids []string) (int, error) {
 		rev := Revision{Version: 1, CreatedAt: now, Operation: "initialize", Policy: p}
 		doc.Sites[id] = []Revision{rev}
 		revisions[id] = rev
-		added++
+	}
+	if err := multi.ActivateAll(revisions); err != nil {
+		return nil, err
 	}
 	if err := s.persist(doc); err != nil {
-		return 0, err
+		if restoreErr := multi.ActivateAll(prevRevisions); restoreErr != nil {
+			multi.Stop()
+			return nil, fmt.Errorf("%w (multi-site rollback failed: %v)", err, restoreErr)
+		}
+		return nil, err
 	}
 	s.mu.Lock()
 	for _, id := range newIDs {
 		s.sites[id] = &siteState{history: doc.Sites[id]}
 	}
 	s.mu.Unlock()
-	if err := multi.ActivateAll(revisions); err != nil {
-		return added, err
-	}
-	return added, nil
+	return newIDs, nil
 }
 
 // SiteProtection returns a copy of the active Protection settings and mode for

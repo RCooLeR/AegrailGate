@@ -249,12 +249,22 @@ func serveNPM(statePath, rulesDir, bundlePath, npmData, adminListen, origin stri
 		result = errors.Join(result, store.CloseRequestHistory(), store.CloseEventSink())
 	}()
 
-	if historyDir != "" {
-		for _, host := range hosts {
+	configureHost := func(host string) {
+		if historyDir != "" {
 			if err := store.EnableRequestHistory(host, filepath.Join(historyDir, host)); err != nil {
 				log.Printf("request history unavailable for %s: %v", host, err)
 			}
 		}
+		store.SetDeployment(host, gate.Deployment{
+			Adapter:       "Nginx Proxy Manager / Coraza",
+			PublicHost:    host,
+			AdminListener: adminListen,
+			AdminOrigin:   origin,
+			StatePath:     statePath,
+		})
+	}
+	for _, host := range hosts {
+		configureHost(host)
 	}
 	if eventSink != "" {
 		if err := store.EnableEventSink(eventSink, 0); err != nil {
@@ -269,15 +279,6 @@ func serveNPM(statePath, rulesDir, bundlePath, npmData, adminListen, origin stri
 			OnError:     func(err error) { log.Printf("ip feed sync warning: %v", err) },
 		})
 	}
-	for _, host := range hosts {
-		store.SetDeployment(host, gate.Deployment{
-			Adapter:       "Nginx Proxy Manager / Coraza",
-			PublicHost:    host,
-			AdminListener: adminListen,
-			AdminOrigin:   origin,
-			StatePath:     statePath,
-		})
-	}
 
 	// Periodically pick up newly added NPM proxy hosts without restarting.
 	if npmData != "" {
@@ -290,11 +291,14 @@ func serveNPM(statePath, rulesDir, bundlePath, npmData, adminListen, origin stri
 					return
 				case <-ticker.C:
 					discovered := nginxruntime.DiscoverNPMHosts(npmData)
-					added, err := store.SyncSites(discovered)
+					addedHosts, err := store.SyncSitesAdded(discovered)
 					if err != nil {
 						log.Printf("aegrail-gate: host sync warning: %v", err)
-					} else if added > 0 {
-						log.Printf("aegrail-gate: discovered %d new NPM host(s)", added)
+					} else if len(addedHosts) > 0 {
+						for _, host := range addedHosts {
+							configureHost(host)
+						}
+						log.Printf("aegrail-gate: discovered %d new NPM host(s)", len(addedHosts))
 					}
 				}
 			}

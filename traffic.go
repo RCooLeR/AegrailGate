@@ -336,7 +336,7 @@ func (s *Store) traffic(id string) []Hit {
 }
 
 func (s *Store) blocks(id string) []TemporaryBlock {
-	if site := s.sites[id]; site != nil {
+	if site := s.siteState(id); site != nil {
 		return site.guard.blocks()
 	}
 	return nil
@@ -345,7 +345,7 @@ func (s *Store) blocks(id string) []TemporaryBlock {
 func (s *Store) unblock(id string, expected int64, ip string) error {
 	s.edits.Lock()
 	defer s.edits.Unlock()
-	site := s.sites[id]
+	site := s.siteState(id)
 	if site == nil {
 		return errSite
 	}

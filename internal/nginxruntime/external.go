@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -123,7 +122,10 @@ func (e *ExternalRuntime) ActivateAll(revisions map[string]gate.Revision) error 
 		return errors.New("nginx -t rejected the staged rules")
 	}
 	if err := exec.Command(e.nginxBin(), "-c", e.nginxConf(), "-s", "reload").Run(); err != nil {
-		log.Printf("aegrail-gate: nginx reload warning: %v", err)
+		if hadPrev {
+			_ = writeFileAtomic(rulesPath, prev, 0o644)
+		}
+		return fmt.Errorf("nginx reload failed: %w", err)
 	}
 	return nil
 }

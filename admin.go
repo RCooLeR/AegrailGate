@@ -407,7 +407,9 @@ func (s *Store) makePanel(v adminView, current siteView, draft Policy, r *http.R
 		data.LatestDiff = diffPolicies(current.History[1].Policy, current.History[0].Policy)
 	}
 	if data.Tab == "traffic" {
-		data.TrafficCapture = s.sites[current.ID].captureTargets.Load()
+		if st := s.siteState(current.ID); st != nil {
+			data.TrafficCapture = st.captureTargets.Load()
+		}
 		data.TrafficHistoryError = s.RequestHistoryError(current.ID) != nil
 	}
 	data.AutoRefresh = data.Tab == "traffic" && q.Get("live") != "0" && r.Method == http.MethodGet

@@ -58,7 +58,7 @@ type requestHistoryRow struct {
 func (s *Store) EnableRequestHistory(id, directory string) (result error) {
 	s.requestHistoryEdits.Lock()
 	defer s.requestHistoryEdits.Unlock()
-	site := s.sites[id]
+	site := s.siteState(id)
 	if site == nil {
 		return errSite
 	}

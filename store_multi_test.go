@@ -1,20 +1,41 @@
 package gate
 
 import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
 type stubMultiRuntime struct {
-	activated map[string]Revision
-	store     *Store
+	mu                sync.Mutex
+	activated         map[string]Revision
+	singleActivateCnt int
+	failNextActivate  error
+	store             *Store
 }
 
-func (r *stubMultiRuntime) Attach(s *Store)             { r.store = s }
-func (r *stubMultiRuntime) Validate(p Policy) error     { return p.Validate() }
-func (r *stubMultiRuntime) Activate(rev Revision) error { return nil }
-func (r *stubMultiRuntime) Stop()                       {}
+func (r *stubMultiRuntime) Attach(s *Store)         { r.store = s }
+func (r *stubMultiRuntime) Validate(p Policy) error { return p.Validate() }
+func (r *stubMultiRuntime) Activate(rev Revision) error {
+	r.mu.Lock()
+	r.singleActivateCnt++
+	r.mu.Unlock()
+	return nil
+}
+func (r *stubMultiRuntime) Stop() {}
 func (r *stubMultiRuntime) ActivateAll(revs map[string]Revision) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.failNextActivate != nil {
+		err := r.failNextActivate
+		r.failNextActivate = nil
+		return err
+	}
 	r.activated = make(map[string]Revision, len(revs))
 	for k, v := range revs {
 		r.activated[k] = v
@@ -64,4 +85,90 @@ func TestOpenNativeMultiSyncSitesAndBypassMode(t *testing.T) {
 	if id, _, ok := store2.SitePolicy("unknown.example.test"); !ok || id != "default" {
 		t.Fatalf("unknown host fallback = id:%q ok:%v, want default", id, ok)
 	}
+}
+
+func TestMultiSiteRollbackRestoresAllSitesOnPersistError(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "policy.json")
+	rt := &stubMultiRuntime{}
+	store, err := OpenNativeMulti(statePath, []string{"default", "a.example.test", "b.example.test"}, false, rt)
+	if err != nil {
+		t.Fatalf("OpenNativeMulti: %v", err)
+	}
+	// Make persistence fail by placing a regular file where a parent directory is required.
+	blocker := filepath.Join(dir, "ordinary-file")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store.path = filepath.Join(blocker, "policy.json")
+	err = store.change("a.example.test", 1, "apply", Policy{SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 1})
+	if err == nil {
+		t.Fatal("expected persist error")
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.singleActivateCnt != 0 {
+		t.Fatalf("single-site Activate called %d times on multi-site rollback, want 0", rt.singleActivateCnt)
+	}
+	if len(rt.activated) != 3 {
+		t.Fatalf("restored %d sites, want all 3: %+v", len(rt.activated), rt.activated)
+	}
+	if rt.activated["a.example.test"].Policy.Mode != "detect-only" {
+		t.Fatalf("a.example.test not restored to detect-only: %+v", rt.activated["a.example.test"])
+	}
+}
+
+func TestSyncSitesRetriesAfterActivationFailure(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "policy.json")
+	rt := &stubMultiRuntime{}
+	store, err := OpenNativeMulti(statePath, []string{"default", "a.example.test"}, false, rt)
+	if err != nil {
+		t.Fatalf("OpenNativeMulti: %v", err)
+	}
+	rt.failNextActivate = errors.New("simulated reload failure")
+	added, err := store.SyncSites([]string{"default", "a.example.test", "b.example.test"})
+	if err == nil || added != 0 {
+		t.Fatalf("failed SyncSites = added:%d err:%v, want 0 and error", added, err)
+	}
+	// Next healthy tick must still see b.example.test as missing and add+activate it.
+	added2, err := store.SyncSites([]string{"default", "a.example.test", "b.example.test"})
+	if err != nil || added2 != 1 {
+		t.Fatalf("retry SyncSites = added:%d err:%v, want 1 and nil", added2, err)
+	}
+	if _, ok := rt.activated["b.example.test"]; !ok {
+		t.Fatalf("b.example.test missing from activated map after retry: %+v", rt.activated)
+	}
+}
+
+func TestSyncSitesConcurrentWithLiveReadsRaceFree(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "policy.json")
+	rt := &stubMultiRuntime{}
+	store, err := OpenNativeMulti(statePath, []string{"default", "a.example.test"}, false, rt)
+	if err != nil {
+		t.Fatalf("OpenNativeMulti: %v", err)
+	}
+	// Avoid unused os import if needed.
+	if _, statErr := os.Stat(statePath); statErr != nil {
+		t.Fatalf("statePath missing: %v", statErr)
+	}
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := range 20 {
+			_, _ = store.SyncSites([]string{"default", "a.example.test", fmt.Sprintf("host-%d.example.test", i)})
+		}
+	})
+	wg.Go(func() {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "198.51.100.10:12345"
+		p := effectiveProtection(nil)
+		for i := range 50 {
+			reqID := fmt.Sprintf("%032x", i+1)
+			store.NativeControl("a.example.test", reqID, &p, req, false, 0)
+			store.NativeMatch("a.example.test", reqID, 941100)
+			store.NativeHit("a.example.test", reqID, "198.51.100.10", "GET", 200, true)
+			_ = store.blocks("a.example.test")
+		}
+	})
+	wg.Wait()
 }

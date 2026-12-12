@@ -16,7 +16,7 @@ type nativeLabel struct {
 // Nginx worker. The runtime resolves the worker's validated policy generation.
 // The access notification receives coarse labels and any opted-in sanitized target.
 func (s *Store) NativeControl(site, requestID string, p *Protection, r *http.Request, after bool, status int) (int, int) {
-	state := s.sites[site]
+	state := s.siteState(site)
 	if s.native == nil || state == nil {
 		return guardCapacityRule, http.StatusServiceUnavailable
 	}
@@ -59,7 +59,7 @@ func validNativeID(id string) bool {
 // NativeMatch accepts numeric IDs and Nginx-generated request IDs exclusively.
 // Audit and access notifications can arrive in either order.
 func (s *Store) NativeMatch(site, id string, rule int) {
-	state := s.sites[site]
+	state := s.siteState(site)
 	if s.native == nil || state == nil || !validNativeID(id) || rule <= 0 || rule > 999999999 {
 		return
 	}
@@ -97,7 +97,7 @@ func (s *Store) NativeMatch(site, id string, rule int) {
 // NativeHit imports only the fixed-format access fields. An edge rejection is
 // distinguished from a backend returning e.g. its own 403.
 func (s *Store) NativeHit(site, id, peer, method string, status int, upstream bool) {
-	state := s.sites[site]
+	state := s.siteState(site)
 	ip, err := netip.ParseAddr(peer)
 	if s.native == nil || state == nil || !validNativeID(id) || err != nil || ip.Zone() != "" || status < 100 || status > 599 {
 		return
