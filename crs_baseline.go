@@ -84,13 +84,41 @@ type utf8RuleOverride struct {
 	transforms string
 }
 
+// crsWindowsRCERuleIDs lists OWASP CRS Windows-only command/PowerShell RCE
+// rules (platform-windows in REQUEST-932-APPLICATION-ATTACK-RCE.conf). All
+// AegrailGate / NPM workloads run on Linux; keeping these active causes heavy
+// false positives on ordinary English prose and Markdown (e.g. "; Desk",
+// "& Remote", "& Offline", "& diff/", "powershell") with no Linux security value.
+var crsWindowsRCERuleIDs = []int{932120, 932125, 932140, 932370, 932371, 932380}
+
+// IsBaselineRemovedRule reports whether an OWASP CRS rule ID is removed by
+// AegrailGate's Linux-first baseline directives.
+func IsBaselineRemovedRule(id int) bool {
+	for _, rid := range crsWindowsRCERuleIDs {
+		if rid == id {
+			return true
+		}
+	}
+	return false
+}
+
 var installedBaselinePostDirectives = sync.OnceValue(func() string {
 	var b strings.Builder
+	// Remove Windows-only RCE rules (cmd.exe / PowerShell / .cpl) on Linux hosts.
+	b.WriteString("SecRuleRemoveById 932120 932125 932140 932370 932371 932380\n")
+
 	// Coraza flattens JSON object keys with a leading "json." dot-prefix (e.g.
 	// json.secrets.api_key), which falsely matches dotfiles such as ".secrets" or
 	// ".env" in CRS 930120 (lfi-os-files.data). Keep 930120 active on all JSON
 	// values, query params, cookies, and non-JSON argument names.
 	b.WriteString("SecRuleUpdateTargetById 930120 \"!ARGS_NAMES:/^json\\./\"\n")
+
+	// CRS 942550 (JSON-Based SQL Injection) runs t:removeWhitespace and matches
+	// any quoted or backticked {...} / [...] token (such as Markdown `{data,etag}`,
+	// `[::1]`, or template `"{{.}}"`). Keep 942550 active on query params, form
+	// fields, cookies, and XML while excluding flattened JSON body values, where
+	// libinjection (942100) and the remaining SQLi rules still inspect every value.
+	b.WriteString("SecRuleUpdateTargetById 942550 \"!ARGS:/^json\\./\"\n")
 
 	// Coraza's utf8toUnicode + urlDecodeUni pipeline encodes every non-ASCII
 	// rune as %uXXXX and then truncates unmapped codepoints to their raw low
@@ -125,7 +153,7 @@ func crsUTF8ToUnicodeOverrides() []utf8RuleOverride {
 				continue
 			}
 			id, err := strconv.Atoi(directive[idMatch[2]:idMatch[3]])
-			if err != nil || id <= 0 {
+			if err != nil || id <= 0 || IsBaselineRemovedRule(id) {
 				continue
 			}
 			actionSection := directive[idMatch[1]:]

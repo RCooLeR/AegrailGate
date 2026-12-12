@@ -159,11 +159,13 @@ func TestRenderMultiSiteAllowsRESTMethodsAndBlocksUnsupported(t *testing.T) {
 		{"DELETE", "/api/v1/analytics/integrations/microsoft", "", 200},
 		{"PUT", "/api/v1/consent/settings", `{"description":"необов'язкові та необов’язкові файли cookie"}`, 200},
 		{"POST", "/api/v1/articles", `{"body":"ЯЮЮЯ — місто Київ","ja":"東京の動物病院へようこそ","ar":"مرحبا بكم"}`, 200},
+		{"PUT", "/api/v1/content/1", `{"title":"AI & Remote MCP · IP Rules & Offline GeoIP","body":"An edition can be public; Desk keeps drafts. Returns ` + "`{\\\"id\\\":1}`" + ` on ` + "`[::1]`" + `."}`, 200},
 		{"GET", "/api/v1/sites/example.com", "", 200},
 		{"GET", "/backup.sql", "", 403},
 		{"PROPFIND", "/api/v1/analytics/integrations/microsoft", "", 403},
 		{"POST", "/api/v1/search", lfiJSONBody, 403},
 		{"GET", "/?id=1%u0027%20OR%201%3D1--", "", 403},
+		{"GET", "/?q=%3B%20cat%20%2Fetc%2Fpasswd", "", 403},
 	} {
 		if got := run(tc.method, tc.uri, tc.body); got != tc.want {
 			t.Errorf("%s %s = %d, want %d", tc.method, tc.uri, got, tc.want)

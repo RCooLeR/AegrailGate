@@ -144,7 +144,7 @@ func ruleCatalog(p Policy, demo, native bool) []RuleInfo {
 	}
 	for i := range result {
 		r := &result[i]
-		if r.ID >= 905100 && r.ID <= 905110 {
+		if (r.ID >= 905100 && r.ID <= 905110) || IsBaselineRemovedRule(r.ID) {
 			r.Status = "not-inspected"
 			r.Toggleable = false
 			continue

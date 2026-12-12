@@ -122,6 +122,12 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 		{"octet-stream-upload", http.MethodPost, "/api/v1/upload", "application/octet-stream", "binary-payload", 204},
 		{"large-json-blocks", http.MethodPut, "/api/v1/articles/42", "application/json", bigJSON.String(), 204},
 
+		// Legitimate English prose & Markdown in JSON bodies that previously tripped
+		// Windows-only RCE rules (932120/932125/932140/932370/932380) and 942550.
+		{"english-semicolon-desk", http.MethodPut, "/api/v1/content/1", "application/json", `{"body":"An edition can be public; Desk keeps drafts separate."}`, 204},
+		{"english-amp-remote-offline", http.MethodPut, "/api/v1/content/2", "application/json", `{"title":"AI & Remote MCP · IP Rules & Offline GeoIP","note":"scheduling & diff/restore","lang":"powershell"}`, 204},
+		{"markdown-json-braces-942550", http.MethodPut, "/api/v1/content/3", "application/json", `{"text":"Returns ` + "`{\\\"id\\\":1}`" + ` and listens on ` + "`[::1]`" + ` with \"{{.}}\"."}`, 204},
+
 		// Real attacks and restricted files/types MUST remain blocked.
 		{"restricted-bak-blocked", http.MethodGet, "/backup/site.bak", "", "", 403},
 		{"restricted-sql-blocked", http.MethodGet, "/dump.sql", "", "", 403},
@@ -129,6 +135,8 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 		{"sqli-raw-blocked", http.MethodGet, "/?id=1%27%20OR%201%3D1--", "", "", 403},
 		{"sqli-iis-u-blocked", http.MethodGet, "/?id=1%u0027%20OR%201%3D1--", "", "", 403},
 		{"sqli-iis-fullwidth-blocked", http.MethodGet, "/?id=1%uff07%20OR%201%3D1--", "", "", 403},
+		{"sqli-json-query-942550-blocked", http.MethodGet, `/?filter=%27%7B%22a%22%3A1%7D%27`, "", "", 403},
+		{"unix-rce-blocked", http.MethodGet, "/?q=%3B%20cat%20%2Fetc%2Fpasswd", "", "", 403},
 		{"xss-query-blocked", http.MethodGet, "/?s=%27alert(%27google%27);", "", "", 403},
 		{"xss-script-json-blocked", http.MethodPost, "/api/v1/articles", "application/json", `{"title":"<script>alert(1)</script>"}`, 403},
 		{"lfi-json-value-blocked", http.MethodPost, "/api/v1/search", "application/json", `{"path":"../../.secrets"}`, 403},
@@ -139,5 +147,17 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 		if got := send(tc.method, tc.path, tc.contentType, tc.body); got != tc.want {
 			t.Errorf("%s (%s %s) = %d, want %d", tc.name, tc.method, tc.path, got, tc.want)
 		}
+	}
+
+	// Saved policies that previously disabled or excluded a now baseline-removed
+	// Windows RCE rule must still compile cleanly for backward compatibility.
+	if _, err := compilePolicy(Policy{
+		SchemaVersion: 2,
+		Mode:          "enforce",
+		ParanoiaLevel: 1,
+		DisabledRules: []int{932370},
+		Exceptions:    []Exception{{RuleID: 932380, Route: "/api/v1/content/", Match: "prefix", Method: http.MethodPut}},
+	}); err != nil {
+		t.Fatalf("compilePolicy with legacy Windows RCE exclusion failed: %v", err)
 	}
 }
