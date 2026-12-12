@@ -45,11 +45,27 @@ func RenderMultiSite(policies map[string]gate.Policy, bundlePath string, demo bo
 	}
 	slices.Sort(siteIDs)
 
+	maxBody := int64(1 << 20)
+	for _, p := range policies {
+		if p.Protection == nil {
+			continue
+		}
+		if p.Protection.MaxBodyBytes > maxBody {
+			maxBody = p.Protection.MaxBodyBytes
+		}
+		for _, rb := range p.Protection.RouteBodyLimits {
+			if rb.MaxBodyBytes > maxBody {
+				maxBody = rb.MaxBodyBytes
+			}
+		}
+	}
+
 	var config strings.Builder
 	fmt.Fprintf(&config, "Include %q\n", path.Join(bundlePath, "@coraza.conf-recommended"))
 	// Use ProcessPartial for request bodies in NPM multi-site mode so legitimate
 	// large uploads (e.g. 128m media/e-commerce uploads) are never blocked while
-	// still inspecting headers, queries, and the first 1 MiB of request bodies.
+	// still inspecting headers, queries, and up to maxBody (default 1 MiB, scaled
+	// up when sites configure Protection.MaxBodyBytes) of request bodies.
 	fmt.Fprintf(&config, `SecRuleEngine On
 SecAuditEngine On
 SecAuditLogType Aegrail
@@ -58,12 +74,12 @@ SecAuditLog /tmp/aegrail-nginx-traffic.sock
 SecDebugLogLevel 0
 SecArgumentsLimit %d
 SecRequestBodyAccess On
-SecRequestBodyLimit 1048576
+SecRequestBodyLimit %d
 SecRequestBodyInMemoryLimit 1048576
 SecRequestBodyLimitAction ProcessPartial
 SecResponseBodyAccess Off
 SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:415,nolog,auditlog"
-`, gate.CRSArgumentsLimit)
+`, gate.CRSArgumentsLimit, maxBody)
 
 	fmt.Fprintf(&config, "Include %q\n", path.Join(bundlePath, "@crs-setup.conf.example"))
 

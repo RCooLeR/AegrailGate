@@ -135,3 +135,47 @@ func TestNativeLegacyPolicyHasNoTrafficControls(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeHitIgnoresUpstreamGatewayAndClientDisconnectErrors(t *testing.T) {
+	f := &nativeFixture{}
+	dir := t.TempDir()
+	s, err := OpenNative(filepath.Join(dir, "policy.json"), "demo", false, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sinkPath := filepath.Join(dir, "events.jsonl")
+	if err := s.EnableEventSink(sinkPath, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.CloseEventSink() }()
+
+	// Upstream gateway errors (502/504), client disconnects (499), and non-WAF
+	// 401/404 responses must NOT be misclassified as waf.rejected.
+	for i, status := range []int{502, 504, 499, 401, 404} {
+		id := strings.Repeat(string(rune('a'+i)), 32)
+		s.NativeHit("demo", id, "198.51.100.1", "GET", status, false)
+	}
+	// Genuine edge rejection statuses MUST be classified as rejected.
+	for i, status := range []int{400, 403, 413, 415, 429, 503} {
+		id := strings.Repeat(string(rune('0'+i)), 32)
+		s.NativeHit("demo", id, "198.51.100.2", "POST", status, false)
+	}
+	if err := s.CloseEventSink(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(sinkPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, status := range []string{`"status":502`, `"status":504`, `"status":499`, `"status":401`, `"status":404`} {
+		if strings.Contains(text, status) {
+			t.Errorf("event sink unexpectedly emitted waf.rejected for %s", status)
+		}
+	}
+	for _, status := range []string{`"status":400`, `"status":403`, `"status":413`, `"status":415`, `"status":429`, `"status":503`} {
+		if !strings.Contains(text, status) {
+			t.Errorf("event sink missing waf.rejected for %s", status)
+		}
+	}
+}

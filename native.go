@@ -108,8 +108,25 @@ func (s *Store) NativeMatch(site, id string, rule int) {
 	}
 }
 
+func isEdgeRejectionStatus(status int) bool {
+	switch status {
+	case http.StatusBadRequest,
+		http.StatusForbidden,
+		http.StatusRequestEntityTooLarge,
+		http.StatusRequestURITooLong,
+		http.StatusUnsupportedMediaType,
+		http.StatusTooManyRequests,
+		http.StatusRequestHeaderFieldsTooLarge,
+		http.StatusServiceUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
 // NativeHit imports only the fixed-format access fields. An edge rejection is
-// distinguished from a backend returning e.g. its own 403.
+// distinguished from a backend returning e.g. its own 403, as well as upstream
+// gateway failures (502/504) and client disconnects (499).
 func (s *Store) NativeHit(site, id, peer, method string, status int, upstream bool) {
 	state := s.siteState(site)
 	ip, err := netip.ParseAddr(peer)
@@ -117,7 +134,7 @@ func (s *Store) NativeHit(site, id, peer, method string, status int, upstream bo
 		return
 	}
 	h := Hit{SiteID: site, RequestID: id, IP: ip.Unmap().String(), Method: trafficMethod(method), Status: status, Route: "site", Class: "unknown", Action: "allowed"}
-	if !upstream && status >= 400 {
+	if !upstream && isEdgeRejectionStatus(status) {
 		h.Action = "rejected"
 	}
 	s.mu.Lock()

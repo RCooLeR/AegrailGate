@@ -1,6 +1,7 @@
 package nginxpolicy
 
 import (
+	"strings"
 	"testing"
 
 	gate "github.com/RCooLeR/AegrailGate"
@@ -283,5 +284,34 @@ func TestRenderMultiSiteTagAndJSONPrefixExceptions(t *testing.T) {
 	}
 	if got := run("PUT", "/api/v1/content/abc-123?id=1%27%20OR%201%3D1--", `{"title":"ok"}`); got != 403 {
 		t.Fatalf("SQLi in query = %d, want 403", got)
+	}
+}
+
+func TestRenderMultiSiteScalesRequestBodyLimit(t *testing.T) {
+	bundle := t.TempDir()
+	if err := Bundle(bundle); err != nil {
+		t.Fatalf("Bundle: %v", err)
+	}
+	policies := map[string]gate.Policy{
+		"default": {SchemaVersion: 2, Mode: "detect-only", ParanoiaLevel: 1},
+		"upload.example.test": {
+			SchemaVersion: 2,
+			Mode:          "enforce",
+			ParanoiaLevel: 1,
+			Protection: &gate.Protection{
+				RequestsPerMinute: 600,
+				LoginFailures:     5,
+				WindowMinutes:     10,
+				LockoutMinutes:    30,
+				MaxBodyBytes:      4 << 20,
+			},
+		},
+	}
+	rendered, err := RenderMultiSite(policies, bundle, false)
+	if err != nil {
+		t.Fatalf("RenderMultiSite: %v", err)
+	}
+	if !strings.Contains(string(rendered), "SecRequestBodyLimit 4194304") {
+		t.Fatalf("expected SecRequestBodyLimit 4194304 in rendered rules")
 	}
 }
