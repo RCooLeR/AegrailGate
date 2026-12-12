@@ -50,6 +50,12 @@ func Render(p gate.Policy, bundlePath string, demo bool) ([]byte, error) {
 		}
 	}
 	for _, exception := range p.Exceptions {
+		if exception.Tag != "" {
+			if !gate.AllowedExceptionTag(exception.Tag) {
+				return nil, fmt.Errorf("tag %q cannot be excluded", exception.Tag)
+			}
+			continue
+		}
 		if !gate.RuleIsExcludable(exception.RuleID) && !(demo && exception.RuleID == gate.DemoRuleID) {
 			return nil, fmt.Errorf("rule %d cannot be excluded", exception.RuleID)
 		}
@@ -90,10 +96,7 @@ SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS
 				uriPattern = fmt.Sprintf("^%s(?:/|[?]|$)", regexp.QuoteMeta(strings.TrimSuffix(exception.Route, "/")))
 			}
 		}
-		ctl := fmt.Sprintf("ctl:ruleRemoveById=%d", exception.RuleID)
-		if exception.Target != "" {
-			ctl = fmt.Sprintf("ctl:ruleRemoveTargetById=%d;%s", exception.RuleID, exception.Target)
-		}
+		ctl := gate.FormatCorazaExceptionCTL(exception)
 		fmt.Fprintf(&config, "    SecRule REQUEST_URI_RAW \"@rx %s\" \"t:none,%s\"\n", uriPattern, ctl)
 	}
 	// Include only the request rules, in the pinned order. A file added to the

@@ -20,10 +20,13 @@ type Policy struct {
 	Protection    *Protection `json:"protection,omitempty"`
 }
 
-// Exception skips one detector (or one parameter/header/cookie target) for a
-// literal path (exact or prefix) and HTTP method.
+// Exception skips one detector (by RuleID) or one allowlisted CRS attack
+// category (by Tag), optionally scoped to a single parameter/header/cookie
+// target (or anchored prefix wildcard such as ARGS:json.body.*), for a literal
+// path (exact or prefix) and HTTP method.
 type Exception struct {
-	RuleID int    `json:"rule_id"`
+	RuleID int    `json:"rule_id,omitempty"`
+	Tag    string `json:"tag,omitempty"`
 	Route  string `json:"route"`
 	Method string `json:"method"`
 	Match  string `json:"match,omitempty"`
@@ -55,7 +58,7 @@ type engine interface {
 const (
 	maxSites      = 256
 	maxHistory    = 16
-	maxExceptions = 64
+	maxExceptions = 256
 	maxEvents     = 256
 	eventTTL      = 24 * time.Hour
 )
@@ -63,11 +66,96 @@ const (
 var (
 	sitePattern            = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 	routePattern           = regexp.MustCompile(`^/[A-Za-z0-9/._~-]{0,127}$`)
-	exceptionTargetPattern = regexp.MustCompile(`^(?:ARGS|ARGS_NAMES|ARGS_GET|ARGS_POST|REQUEST_COOKIES|REQUEST_HEADERS):[A-Za-z0-9._-]{1,64}$`)
-	errConflict            = errors.New("active version changed; reload the page")
-	errSite                = errors.New("unknown site")
-	errStorage             = errors.New("could not save policy")
+	exceptionTargetPattern = regexp.MustCompile(`^(?:ARGS|ARGS_NAMES|ARGS_GET|ARGS_POST|REQUEST_COOKIES|REQUEST_HEADERS):[A-Za-z0-9._-]{1,64}(?:\.\*)?$`)
+	allowedExceptionTags   = []string{
+		"attack-xss",
+		"attack-sqli",
+		"attack-rce",
+		"attack-lfi",
+		"attack-rfi",
+		"attack-injection-php",
+		"attack-injection-java",
+		"attack-injection-generic",
+		"attack-ssrf",
+		"attack-ssti",
+		"attack-protocol",
+		"attack-generic",
+		"attack-fixation",
+	}
+	errConflict = errors.New("active version changed; reload the page")
+	errSite     = errors.New("unknown site")
+	errStorage  = errors.New("could not save policy")
 )
+
+// AllowedExceptionTags returns the allowlisted CRS attack tags accepted in
+// tag-based route exceptions. Setup, paranoia, and anomaly-evaluation tags are
+// never permitted.
+func AllowedExceptionTags() []string {
+	return append([]string(nil), allowedExceptionTags...)
+}
+
+// AllowedExceptionTag reports whether tag is an allowlisted CRS attack tag.
+func AllowedExceptionTag(tag string) bool {
+	for _, allowed := range allowedExceptionTags {
+		if allowed == tag {
+			return true
+		}
+	}
+	return false
+}
+
+// FormatCorazaExceptionTarget translates a validated policy exception target
+// into a Coraza ctl target expression. Exact targets pass through verbatim;
+// anchored prefix wildcards (e.g. ARGS:json.body.*) compile to a safe anchored
+// regex (ARGS:/^json\.body(\.|$)/).
+func FormatCorazaExceptionTarget(target string) string {
+	if !strings.HasSuffix(target, ".*") {
+		return target
+	}
+	col, key, ok := strings.Cut(target, ":")
+	if !ok {
+		return target
+	}
+	prefix := strings.TrimSuffix(key, ".*")
+	return col + ":/^" + regexp.QuoteMeta(prefix) + `(\.|$)/`
+}
+
+// FormatCorazaExceptionCTL builds the Coraza phase-1 ctl action for a validated
+// exception (by RuleID or Tag, with optional literal or prefix target).
+func FormatCorazaExceptionCTL(ex Exception) string {
+	if ex.Tag != "" {
+		if ex.Target != "" {
+			return "ctl:ruleRemoveTargetByTag=" + ex.Tag + ";" + FormatCorazaExceptionTarget(ex.Target)
+		}
+		return "ctl:ruleRemoveByTag=" + ex.Tag
+	}
+	if ex.Target != "" {
+		return "ctl:ruleRemoveTargetById=" + strconvItoa(ex.RuleID) + ";" + FormatCorazaExceptionTarget(ex.Target)
+	}
+	return "ctl:ruleRemoveById=" + strconvItoa(ex.RuleID)
+}
+
+func strconvItoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
+}
 
 // Validate checks the portable policy fields and the syntax of exact exceptions.
 func (p Policy) Validate() error {
@@ -102,12 +190,20 @@ func (p Policy) Validate() error {
 		return errors.New("bypass mode requires policy schema version 2")
 	}
 	if len(p.Exceptions) > maxExceptions {
-		return errors.New("at most 64 exceptions are allowed")
+		return errors.New("at most 256 exceptions are allowed")
 	}
 	seen := make(map[Exception]bool, len(p.Exceptions))
 	for _, ex := range p.Exceptions {
-		if ex.RuleID <= 0 || ex.RuleID > 999999999 {
+		hasRule := ex.RuleID != 0
+		hasTag := ex.Tag != ""
+		if hasRule == hasTag {
+			return errors.New("each exception must specify either a rule ID or an attack tag")
+		}
+		if hasRule && (ex.RuleID <= 0 || ex.RuleID > 999999999) {
 			return errors.New("invalid rule ID")
+		}
+		if hasTag && !AllowedExceptionTag(ex.Tag) {
+			return errors.New("unsupported exception attack tag")
 		}
 		if !routePattern.MatchString(ex.Route) || strings.Contains(ex.Route, "//") ||
 			(ex.Route != "/" && path.Clean(ex.Route) != strings.TrimSuffix(ex.Route, "/")) {
@@ -124,10 +220,10 @@ func (p Policy) Validate() error {
 			return errors.New("exception match must be exact or prefix")
 		}
 		if ex.Target != "" && !exceptionTargetPattern.MatchString(ex.Target) {
-			return errors.New("invalid exception target; use ARGS:<name>, REQUEST_COOKIES:<name>, or REQUEST_HEADERS:<name>")
+			return errors.New("invalid exception target; use ARGS:<name>, ARGS:<prefix>.*, REQUEST_COOKIES:<name>, or REQUEST_HEADERS:<name>")
 		}
-		if p.SchemaVersion == 1 && (ex.Match != "" || ex.Target != "") {
-			return errors.New("prefix and target exceptions require policy schema version 2")
+		if p.SchemaVersion == 1 && (ex.Match != "" || ex.Target != "" || ex.Tag != "") {
+			return errors.New("prefix, target, and tag exceptions require policy schema version 2")
 		}
 		normalizedEx := ex
 		if normalizedEx.Match == "exact" {

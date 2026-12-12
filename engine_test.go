@@ -147,6 +147,82 @@ func TestPrefixExceptionMatchesTrailingSlashParity(t *testing.T) {
 	}
 }
 
+func TestTagAndJSONPrefixExceptions(t *testing.T) {
+	cmsExceptions := []Exception{
+		{Tag: "attack-xss", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+		{Tag: "attack-rce", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+		{Tag: "attack-sqli", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+		{Tag: "attack-lfi", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+		{Tag: "attack-ssrf", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+		{Tag: "attack-ssti", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+		{Tag: "attack-injection-php", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+		{Tag: "attack-protocol", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+	}
+	p := Policy{SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 1, Exceptions: cmsExceptions}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	e, err := compilePolicy(p)
+	if err != nil {
+		t.Fatalf("compilePolicy: %v", err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.serve("site", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }), w, r, func(Event) {})
+	}))
+	defer server.Close()
+
+	send := func(method, path, body string) int {
+		t.Helper()
+		req, err := http.NewRequest(method, server.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	richDoc := `{"title":"Technical Docs","body":{"format":"pressprout.blocks","version":1,"blocks":[{"type":"core.code","attrs":{"code":"<meta charset=\"utf-8\">\n<img src=\"{{.URL}}\">\ncurl -sS http://127.0.0.1:8080/api | jq .\n../../skills/README.md\nfile (config) and database (postgres)"}}]}}`
+	if got := send("PUT", "/api/v1/content/abc-123", richDoc); got != 204 {
+		t.Fatalf("PUT /api/v1/content/abc-123 with rich body = %d, want 204", got)
+	}
+	// Fields outside json.body.* (such as title) MUST remain protected!
+	xssInTitle := `{"title":"<script>alert(1)</script>","body":{"blocks":[]}}`
+	if got := send("PUT", "/api/v1/content/abc-123", xssInTitle); got != 403 {
+		t.Fatalf("PUT /api/v1/content/abc-123 with XSS in title = %d, want 403", got)
+	}
+	// Query string attacks on the same route MUST remain protected!
+	if got := send("PUT", "/api/v1/content/abc-123?id=1%27%20OR%201%3D1--", `{"title":"ok"}`); got != 403 {
+		t.Fatalf("PUT /api/v1/content/abc-123 with SQLi in query = %d, want 403", got)
+	}
+	// Different routes MUST remain protected!
+	if got := send("PUT", "/api/v1/other/abc-123", richDoc); got != 403 {
+		t.Fatalf("PUT /api/v1/other/abc-123 = %d, want 403", got)
+	}
+
+	// Validation rejects disallowed tags, ambiguous rule+tag, and arbitrary regex targets.
+	for _, bad := range []Exception{
+		{Tag: "OWASP_CRS", Route: "/", Method: "GET"},
+		{Tag: "anomaly-evaluation", Route: "/", Method: "GET"},
+		{RuleID: 941100, Tag: "attack-xss", Route: "/", Method: "GET"},
+		{Route: "/", Method: "GET"},
+		{Tag: "attack-xss", Route: "/", Method: "PUT", Target: "ARGS:/^.*/"},
+	} {
+		if err := (Policy{SchemaVersion: 2, Mode: "enforce", Exceptions: []Exception{bad}}).Validate(); err == nil {
+			t.Errorf("expected Validate to reject %+v", bad)
+		}
+	}
+	if err := (Policy{SchemaVersion: 1, Mode: "enforce", Exceptions: []Exception{{Tag: "attack-xss", Route: "/", Method: "PUT"}}}).Validate(); err == nil {
+		t.Error("expected schema v1 to reject tag exception")
+	}
+}
+
 func TestUnknownBodyLimitAndRealReadTimeout(t *testing.T) {
 	e, err := compilePolicy(Policy{SchemaVersion: 1, Mode: "enforce"})
 	if err != nil {

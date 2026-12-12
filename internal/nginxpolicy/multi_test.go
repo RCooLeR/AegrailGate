@@ -219,3 +219,69 @@ func TestRenderMultiSiteDetectionParanoiaMatchesHostLevel(t *testing.T) {
 		t.Fatalf("pl4 host: status=%d matched[920274]=%v, want 403 and true", status, matched[920274])
 	}
 }
+
+func TestRenderMultiSiteTagAndJSONPrefixExceptions(t *testing.T) {
+	bundle := t.TempDir()
+	if err := Bundle(bundle); err != nil {
+		t.Fatalf("Bundle: %v", err)
+	}
+	policies := map[string]gate.Policy{
+		"default": {SchemaVersion: 2, Mode: "detect-only", ParanoiaLevel: 1},
+		"cms.example.test": {
+			SchemaVersion: 2,
+			Mode:          "enforce",
+			ParanoiaLevel: 1,
+			Exceptions: []gate.Exception{
+				{Tag: "attack-xss", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+				{Tag: "attack-rce", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+				{Tag: "attack-sqli", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+				{Tag: "attack-lfi", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+				{Tag: "attack-ssrf", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+				{Tag: "attack-ssti", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+				{Tag: "attack-injection-php", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+				{Tag: "attack-protocol", Route: "/api/v1/content/", Match: "prefix", Method: "PUT", Target: "ARGS:json.body.*"},
+			},
+		},
+	}
+	rendered, err := RenderMultiSite(policies, bundle, false)
+	if err != nil {
+		t.Fatalf("RenderMultiSite: %v", err)
+	}
+	waf, err := coraza.NewWAF(coraza.NewWAFConfig().WithDirectives(string(rendered)))
+	if err != nil {
+		t.Fatalf("coraza.NewWAF: %v", err)
+	}
+	run := func(method, uri, body string) int {
+		tx := waf.NewTransaction()
+		defer func() { _ = tx.Close() }()
+		tx.ProcessConnection("198.51.100.1", 1234, "127.0.0.1", 80)
+		tx.ProcessURI(uri, method, "HTTP/1.1")
+		tx.AddRequestHeader("Host", "cms.example.test")
+		tx.AddRequestHeader("Content-Type", "application/json")
+		if it := tx.ProcessRequestHeaders(); it != nil {
+			return it.Status
+		}
+		if it, _, err := tx.WriteRequestBody([]byte(body)); err != nil {
+			t.Fatalf("WriteRequestBody: %v", err)
+		} else if it != nil {
+			return it.Status
+		}
+		if it, err := tx.ProcessRequestBody(); err != nil {
+			t.Fatalf("ProcessRequestBody: %v", err)
+		} else if it != nil {
+			return it.Status
+		}
+		return 200
+	}
+
+	richDoc := `{"title":"Technical Docs","body":{"format":"pressprout.blocks","version":1,"blocks":[{"type":"core.code","attrs":{"code":"<meta charset=\"utf-8\">\n<img src=\"{{.URL}}\">\ncurl -sS http://127.0.0.1:8080/api | jq .\n../../skills/README.md\nfile (config) and database (postgres)"}}]}}`
+	if got := run("PUT", "/api/v1/content/abc-123", richDoc); got != 200 {
+		t.Fatalf("rich CMS doc PUT = %d, want 200", got)
+	}
+	if got := run("PUT", "/api/v1/content/abc-123", `{"title":"<script>alert(1)</script>","body":{"blocks":[]}}`); got != 403 {
+		t.Fatalf("XSS in title outside json.body.* = %d, want 403", got)
+	}
+	if got := run("PUT", "/api/v1/content/abc-123?id=1%27%20OR%201%3D1--", `{"title":"ok"}`); got != 403 {
+		t.Fatalf("SQLi in query = %d, want 403", got)
+	}
+}

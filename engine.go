@@ -107,7 +107,11 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 	var order []scopeKey
 	for _, ex := range p.Exceptions {
 		// Never remove CRS setup, anomaly evaluation, or inbound blocking rules.
-		if !eligible[ex.RuleID] && !(demo && ex.RuleID == DemoRuleID) {
+		if ex.Tag != "" {
+			if !AllowedExceptionTag(ex.Tag) {
+				return nil, fmt.Errorf("tag cannot be excluded")
+			}
+		} else if !eligible[ex.RuleID] && !(demo && ex.RuleID == DemoRuleID) {
 			return nil, fmt.Errorf("rule cannot be excluded")
 		}
 		k := scopeKey{method: ex.Method, route: ex.Route, prefix: ex.Match == "prefix"}
@@ -142,11 +146,7 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 			}
 			actions := fmt.Sprintf("id:%d,phase:1,pass,nolog", 1100000+index)
 			for _, ex := range groups[k] {
-				if ex.Target != "" {
-					actions += fmt.Sprintf(",ctl:ruleRemoveTargetById=%d;%s", ex.RuleID, ex.Target)
-				} else {
-					actions += ",ctl:ruleRemoveById=" + strconv.Itoa(ex.RuleID)
-				}
+				actions += "," + FormatCorazaExceptionCTL(ex)
 			}
 			cfg = cfg.WithDirectives(fmt.Sprintf(`SecRule REQUEST_HEADERS:X-AegrailGate-Internal-Scope "@contains ,%d," "%s"`, index, actions))
 		}

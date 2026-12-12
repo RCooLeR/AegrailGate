@@ -80,7 +80,12 @@ func diffPolicies(prev, next Policy) []PolicyDiffLine {
 }
 
 func formatExceptionDiff(ex Exception) string {
-	s := fmt.Sprintf("rule %d %s %s", ex.RuleID, ex.Method, ex.Route)
+	var s string
+	if ex.Tag != "" {
+		s = fmt.Sprintf("tag %s %s %s", ex.Tag, ex.Method, ex.Route)
+	} else {
+		s = fmt.Sprintf("rule %d %s %s", ex.RuleID, ex.Method, ex.Route)
+	}
 	if ex.Match == "prefix" {
 		s += " (prefix)"
 	}

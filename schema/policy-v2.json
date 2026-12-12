@@ -9,15 +9,17 @@
     "schema_version": {"const": 2},
     "mode": {"enum": ["bypass", "detect-only", "enforce"]},
     "exceptions": {
-      "type": ["array", "null"], "maxItems": 64, "uniqueItems": true,
+      "type": ["array", "null"], "maxItems": 256, "uniqueItems": true,
       "items": {
-        "type": "object", "additionalProperties": false, "required": ["rule_id", "method", "route"],
+        "type": "object", "additionalProperties": false, "required": ["method", "route"],
+        "oneOf": [{"required": ["rule_id"]}, {"required": ["tag"]}],
         "properties": {
           "rule_id": {"type": "integer", "minimum": 1, "maximum": 999999999},
+          "tag": {"enum": ["attack-xss", "attack-sqli", "attack-rce", "attack-lfi", "attack-rfi", "attack-injection-php", "attack-injection-java", "attack-injection-generic", "attack-ssrf", "attack-ssti", "attack-protocol", "attack-generic", "attack-fixation"]},
           "method": {"enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]},
           "route": {"$ref": "#/$defs/path"},
           "match": {"enum": ["", "exact", "prefix"]},
-          "target": {"type": "string", "pattern": "^(?:ARGS|ARGS_NAMES|ARGS_GET|ARGS_POST|REQUEST_COOKIES|REQUEST_HEADERS):[A-Za-z0-9._-]{1,64}$"}
+          "target": {"type": "string", "pattern": "^(?:ARGS|ARGS_NAMES|ARGS_GET|ARGS_POST|REQUEST_COOKIES|REQUEST_HEADERS):[A-Za-z0-9._-]{1,64}(?:\\.\\*)?$"}
         }
       }
     },

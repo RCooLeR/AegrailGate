@@ -22,11 +22,12 @@ import (
 var adminHTML string
 
 var panel = template.Must(template.New("admin").Funcs(template.FuncMap{
-	"utc":         func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") },
-	"methods":     func() []string { return []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"} },
-	"join":        func(values []string) string { return strings.Join(values, "\n") },
-	"link":        func(site, tab string) string { return adminURL(site, tab, nil) },
-	"queryFields": trafficQueryFields,
+	"utc":           func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") },
+	"methods":       func() []string { return []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"} },
+	"exceptionTags": AllowedExceptionTags,
+	"join":          func(values []string) string { return strings.Join(values, "\n") },
+	"link":          func(site, tab string) string { return adminURL(site, tab, nil) },
+	"queryFields":   trafficQueryFields,
 }).Parse(adminHTML))
 
 type siteView struct {
@@ -478,7 +479,7 @@ func (s *Store) mergeAdminForm(active Policy, f url.Values) (Policy, string, err
 				}
 				p.ParanoiaLevel = n
 			}
-			if f.Has("rule_id") {
+			if f.Has("rule_id") || f.Has("tag") {
 				exceptions, err := formExceptions(f)
 				if err != nil {
 					return fail(err)
@@ -645,21 +646,30 @@ func formLines(text string) []string {
 	return values
 }
 func formExceptions(f url.Values) ([]Exception, error) {
-	ids, routes, methods := f["rule_id"], f["route"], f["method"]
+	ids, tags, routes, methods := f["rule_id"], f["tag"], f["route"], f["method"]
 	matches, targets := f["match"], f["target"]
-	if len(ids) != len(routes) || len(routes) != len(methods) || len(ids) > maxExceptions+1 {
+	if len(ids) != len(routes) || len(routes) != len(methods) || (len(tags) != 0 && len(tags) != len(routes)) || len(ids) > maxExceptions+1 {
 		return nil, errors.New("invalid exception rows")
 	}
 	result := []Exception{}
-	for i, id := range ids {
-		if slices.Contains(f["remove"], strconv.Itoa(i)) || (id == "" && routes[i] == "") {
+	for i, rawID := range ids {
+		id := strings.TrimSpace(rawID)
+		tag := ""
+		if i < len(tags) {
+			tag = strings.TrimSpace(tags[i])
+		}
+		if slices.Contains(f["remove"], strconv.Itoa(i)) || (id == "" && tag == "" && strings.TrimSpace(routes[i]) == "") {
 			continue
 		}
-		number, err := strconv.Atoi(id)
-		if err != nil {
-			return nil, errors.New("invalid exception rule ID")
+		var number int
+		if id != "" {
+			var err error
+			number, err = strconv.Atoi(id)
+			if err != nil {
+				return nil, errors.New("invalid exception rule ID")
+			}
 		}
-		ex := Exception{RuleID: number, Route: routes[i], Method: methods[i]}
+		ex := Exception{RuleID: number, Tag: tag, Route: strings.TrimSpace(routes[i]), Method: methods[i]}
 		if i < len(matches) {
 			ex.Match = strings.TrimSpace(matches[i])
 		}

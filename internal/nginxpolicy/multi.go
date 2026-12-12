@@ -31,6 +31,12 @@ func RenderMultiSite(policies map[string]gate.Policy, bundlePath string, demo bo
 			}
 		}
 		for _, ex := range p.Exceptions {
+			if ex.Tag != "" {
+				if !gate.AllowedExceptionTag(ex.Tag) {
+					return nil, fmt.Errorf("site %s: tag %q cannot be excluded", id, ex.Tag)
+				}
+				continue
+			}
 			if !gate.RuleIsExcludable(ex.RuleID) && !(demo && ex.RuleID == gate.DemoRuleID) {
 				return nil, fmt.Errorf("site %s: rule %d cannot be excluded", id, ex.RuleID)
 			}
@@ -111,10 +117,7 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 					uriPattern = fmt.Sprintf("^%s(?:/|[?]|$)", regexp.QuoteMeta(strings.TrimSuffix(ex.Route, "/")))
 				}
 			}
-			ctl := fmt.Sprintf("ctl:ruleRemoveById=%d", ex.RuleID)
-			if ex.Target != "" {
-				ctl = fmt.Sprintf("ctl:ruleRemoveTargetById=%d;%s", ex.RuleID, ex.Target)
-			}
+			ctl := gate.FormatCorazaExceptionCTL(ex)
 			fmt.Fprintf(&config, "SecRule REQUEST_HEADERS:Host \"@rx %s\" \"id:%d,phase:1,pass,t:none,nolog,chain\"\n", hostPattern, nextID)
 			nextID++
 			fmt.Fprintf(&config, "    SecRule REQUEST_METHOD \"@streq %s\" \"t:none,chain\"\n", ex.Method)
@@ -142,10 +145,7 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 					uriPattern = fmt.Sprintf("^%s(?:/|[?]|$)", regexp.QuoteMeta(strings.TrimSuffix(ex.Route, "/")))
 				}
 			}
-			ctl := fmt.Sprintf("ctl:ruleRemoveById=%d", ex.RuleID)
-			if ex.Target != "" {
-				ctl = fmt.Sprintf("ctl:ruleRemoveTargetById=%d;%s", ex.RuleID, ex.Target)
-			}
+			ctl := gate.FormatCorazaExceptionCTL(ex)
 			fmt.Fprintf(&config, "SecRule TX:aegrail_host_matched \"@eq 0\" \"id:%d,phase:1,pass,t:none,nolog,chain\"\n", nextID)
 			nextID++
 			fmt.Fprintf(&config, "    SecRule REQUEST_METHOD \"@streq %s\" \"t:none,chain\"\n", ex.Method)
