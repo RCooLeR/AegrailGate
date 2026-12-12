@@ -59,6 +59,14 @@ func TestCRSBaselineOverridesMatchBundledCRS(t *testing.T) {
 			t.Errorf("CRSBaselineInitActions missing restricted extension %s", mustKeep)
 		}
 	}
+	if strings.Contains(initActions, "/expect/") {
+		t.Fatalf("CRSBaselineInitActions still restricts /expect/: %s", initActions)
+	}
+	for _, mustKeep := range []string{"/proxy/", "/x-middleware-subrequest/", "/x-http-method-override/", "/content-encoding/"} {
+		if !strings.Contains(initActions, mustKeep) {
+			t.Errorf("CRSBaselineInitActions missing restricted header %s", mustKeep)
+		}
+	}
 }
 
 func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
@@ -66,12 +74,16 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compilePolicy: %v", err)
 	}
+	var lastRules []int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		e.serve("site", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }), w, r, func(Event) {})
+		lastRules = nil
+		e.serve("site", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }), w, r, func(ev Event) {
+			lastRules = append(lastRules, ev.RuleID)
+		})
 	}))
 	defer server.Close()
 
-	send := func(method, path, contentType, body string) int {
+	send := func(method, path, contentType, body string, headers ...[2]string) int {
 		t.Helper()
 		req, err := http.NewRequest(method, server.URL+path, strings.NewReader(body))
 		if err != nil {
@@ -79,6 +91,9 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 		}
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
+		}
+		for _, h := range headers {
+			req.Header.Set(h[0], h[1])
 		}
 		resp, err := server.Client().Do(req)
 		if err != nil {
@@ -120,6 +135,10 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 		{"csp-report", http.MethodPost, "/api/v1/csp-report", "application/csp-report", `{"csp-report":{"blocked-uri":"https://example.test/a.js"}}`, 204},
 		{"text-plain-beacon", http.MethodPost, "/api/v1/beacon", "text/plain", `event=pageview`, 204},
 		{"octet-stream-upload", http.MethodPost, "/api/v1/upload", "application/octet-stream", "binary-payload", 204},
+		{"git-upload-pack", http.MethodPost, "/org/repo/git-upload-pack", "application/x-git-upload-pack-request", "0000", 204},
+		{"git-receive-pack", http.MethodPost, "/org/repo/git-receive-pack", "application/x-git-receive-pack-request", "0000", 204},
+		{"ndjson-ingest", http.MethodPost, "/api/v1/logs", "application/x-ndjson", `{"ok":true}`, 204},
+		{"image-png-put", http.MethodPut, "/api/v1/media/avatar", "image/png", "png-bytes", 204},
 		{"large-json-blocks", http.MethodPut, "/api/v1/articles/42", "application/json", bigJSON.String(), 204},
 
 		// Legitimate English prose & Markdown in JSON bodies that previously tripped
@@ -129,6 +148,7 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 		{"markdown-json-braces-942550", http.MethodPut, "/api/v1/content/3", "application/json", `{"text":"Returns ` + "`{\\\"id\\\":1}`" + ` and listens on ` + "`[::1]`" + ` with \"{{.}}\"."}`, 204},
 
 		// Real attacks and restricted files/types MUST remain blocked.
+		{"dot-git-config-blocked", http.MethodGet, "/.git/config", "", "", 403},
 		{"restricted-bak-blocked", http.MethodGet, "/backup/site.bak", "", "", 403},
 		{"restricted-sql-blocked", http.MethodGet, "/dump.sql", "", "", 403},
 		{"unlisted-content-type-blocked", http.MethodPost, "/api/v1/data", "application/x-unknown-probe", "abc", 403},
@@ -145,7 +165,22 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 
 	for _, tc := range cases {
 		if got := send(tc.method, tc.path, tc.contentType, tc.body); got != tc.want {
-			t.Errorf("%s (%s %s) = %d, want %d", tc.name, tc.method, tc.path, got, tc.want)
+			t.Errorf("%s (%s %s) = %d, want %d (rules=%v)", tc.name, tc.method, tc.path, got, tc.want, lastRules)
+		}
+	}
+
+	// Expect: 100-continue (sent automatically by curl/git push on >1 KiB POST/PUT)
+	// must be allowed, while dangerous restricted headers must remain blocked.
+	if got := send(http.MethodPost, "/api/v1/content", "application/json", `{"title":"ok"}`, [2]string{"Expect", "100-continue"}); got != 204 {
+		t.Errorf("Expect: 100-continue = %d, want 204", got)
+	}
+	for _, h := range [][2]string{
+		{"Proxy", "http://attacker.invalid"},
+		{"X-Middleware-Subrequest", "src/middleware"},
+		{"X-HTTP-Method-Override", "DELETE"},
+	} {
+		if got := send(http.MethodGet, "/", "", "", h); got != 403 {
+			t.Errorf("restricted header %s = %d, want 403", h[0], got)
 		}
 	}
 

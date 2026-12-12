@@ -19,15 +19,16 @@ const CRSArgumentsLimit = 4096
 
 const (
 	crsAllowedMethods = "|GET| |HEAD| |POST| |PUT| |PATCH| |DELETE| |OPTIONS|"
-	// Extra standard web MIME types appended via CRS 901610 alongside CRS's
-	// built-in JSON/XML/form allowlist (supports sendBeacon, CSP reports, and
-	// raw binary uploads without disabling CRS 920420).
-	crsExtraContentTypes = "|text/plain| |application/csp-report| |application/octet-stream|"
+	// Extra standard web, Git smart-HTTP, and binary upload MIME types appended
+	// via CRS 901610 alongside CRS's built-in JSON/XML/form allowlist (without
+	// disabling CRS 920420).
+	crsExtraContentTypes = "|text/plain| |text/csv| |application/csp-report| |application/octet-stream| |application/x-ndjson| |application/pdf| |application/x-git-upload-pack-request| |application/x-git-receive-pack-request| |image/png| |image/jpeg| |image/webp| |image/gif| |image/avif|"
 )
 
 var (
-	crsRestrictedExtRe = regexp.MustCompile(`setvar:'tx\.restricted_extensions=([^']+)'`)
-	crsTransformRe     = regexp.MustCompile(`\bt:([A-Za-z0-9_]+)`)
+	crsRestrictedExtRe     = regexp.MustCompile(`setvar:'tx\.restricted_extensions=([^']+)'`)
+	crsRestrictedHeadersRe = regexp.MustCompile(`setvar:'tx\.restricted_headers_basic=([^']+)'`)
+	crsTransformRe         = regexp.MustCompile(`\bt:([A-Za-z0-9_]+)`)
 )
 
 // CRSBaselineInitActions returns phase-1 setvar actions appended to rule
@@ -50,8 +51,39 @@ var installedBaselineInitActions = sync.OnceValue(func() string {
 	if restricted := defaultRestrictedExtensionsWithoutDotCom(); restricted != "" {
 		actions = append(actions, "setvar:'tx.restricted_extensions="+restricted+"'")
 	}
+	if headers := defaultRestrictedHeadersWithoutExpect(); headers != "" {
+		actions = append(actions, "setvar:'tx.restricted_headers_basic="+headers+"'")
+	}
 	return strings.Join(actions, ",")
 })
+
+// defaultRestrictedHeadersWithoutExpect reads CRS's default
+// tx.restricted_headers_basic from REQUEST-901-INITIALIZATION.conf and removes
+// "/expect/" so standard HTTP/1.1 "Expect: 100-continue" headers sent by curl,
+// git push over HTTPS, and HTTP clients on >1 KiB POST/PUT bodies are not
+// falsely blocked by CRS 920450 while keeping Proxy, X-Middleware-Subrequest,
+// method-override, WebDAV, and Content-Encoding restrictions intact.
+func defaultRestrictedHeadersWithoutExpect() string {
+	data, err := fs.ReadFile(coreruleset.FS, "@owasp_crs/REQUEST-901-INITIALIZATION.conf")
+	if err != nil {
+		return ""
+	}
+	for _, directive := range bundledDirectives(data) {
+		match := crsRestrictedHeadersRe.FindStringSubmatch(directive)
+		if len(match) != 2 {
+			continue
+		}
+		var kept []string
+		for _, hdr := range strings.Fields(match[1]) {
+			if strings.EqualFold(hdr, "/expect/") {
+				continue
+			}
+			kept = append(kept, hdr)
+		}
+		return strings.Join(kept, " ")
+	}
+	return ""
+}
 
 // defaultRestrictedExtensionsWithoutDotCom reads CRS's default
 // tx.restricted_extensions from REQUEST-901-INITIALIZATION.conf and removes
