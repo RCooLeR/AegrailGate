@@ -47,7 +47,7 @@ func RenderMultiSite(policies map[string]gate.Policy, bundlePath string, demo bo
 	fmt.Fprintf(&config, `SecRuleEngine On
 SecAuditEngine On
 SecAuditLogType Aegrail
-SecAuditLogParts AKZ
+SecAuditLogParts ABKZ
 SecAuditLog /tmp/aegrail-nginx-traffic.sock
 SecDebugLogLevel 0
 SecArgumentsLimit %d

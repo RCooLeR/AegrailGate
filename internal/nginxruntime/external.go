@@ -39,6 +39,56 @@ type ExternalRuntime struct {
 
 	store atomic.Pointer[gate.Store]
 	mu    sync.Mutex
+
+	reqMu        sync.Mutex
+	requestSites map[string]requestSiteEntry
+}
+
+type requestSiteEntry struct {
+	siteID  string
+	expires time.Time
+}
+
+const (
+	maxTrackedRequestSites = 4096
+	requestSiteTTL         = 2 * time.Minute
+)
+
+func (e *ExternalRuntime) rememberRequestSite(requestID, siteID string) {
+	if requestID == "" || siteID == "" {
+		return
+	}
+	now := time.Now()
+	e.reqMu.Lock()
+	defer e.reqMu.Unlock()
+	if e.requestSites == nil {
+		e.requestSites = make(map[string]requestSiteEntry, 256)
+	}
+	if len(e.requestSites) >= maxTrackedRequestSites {
+		for k, v := range e.requestSites {
+			if now.After(v.expires) {
+				delete(e.requestSites, k)
+			}
+		}
+		if len(e.requestSites) >= maxTrackedRequestSites {
+			return
+		}
+	}
+	e.requestSites[requestID] = requestSiteEntry{siteID: siteID, expires: now.Add(requestSiteTTL)}
+}
+
+func (e *ExternalRuntime) lookupRequestSite(requestID string) (string, bool) {
+	if requestID == "" {
+		return "", false
+	}
+	e.reqMu.Lock()
+	defer e.reqMu.Unlock()
+	entry, ok := e.requestSites[requestID]
+	if !ok || time.Now().After(entry.expires) {
+		delete(e.requestSites, requestID)
+		return "", false
+	}
+	return entry.siteID, true
 }
 
 func (e *ExternalRuntime) bundlePath() string {
@@ -195,6 +245,8 @@ func (e *ExternalRuntime) observe(line string) {
 		host := "default"
 		if len(fields) == 4 {
 			host = normalizeHost(fields[3])
+		} else if known, found := e.lookupRequestSite(fields[1]); found {
+			host = known
 		}
 		siteID, _, ok := s.SitePolicy(host)
 		if !ok {
@@ -214,6 +266,7 @@ func (e *ExternalRuntime) observe(line string) {
 		if !exists {
 			return
 		}
+		e.rememberRequestSite(fields[0], siteID)
 		status, err := strconv.Atoi(fields[4])
 		if err == nil {
 			s.NativeHit(siteID, fields[0], fields[2], fields[3], status, fields[5] != "-")
@@ -280,6 +333,7 @@ func (e *ExternalRuntime) handleGuard(c net.Conn) {
 		_ = json.NewEncoder(c).Encode(nativeaudit.GuardResponse{})
 		return
 	}
+	e.rememberRequestSite(msg.ID, siteID)
 	req := &http.Request{
 		Method:     msg.Method,
 		URL:        u,

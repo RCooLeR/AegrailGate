@@ -6,12 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
 	EventSinkSchema        = "aegrail.gate.event.v1"
 	defaultEventSinkRotate = 16 << 20 // 16 MiB
+	eventSinkQueueCap      = 4096
 )
 
 // SinkEvent is a sanitized security event emitted to the opt-in JSONL event
@@ -32,12 +34,28 @@ type SinkEvent struct {
 	Class     string    `json:"class,omitempty"`
 }
 
+// EventSinkStats exposes cumulative event export counters for observability.
+type EventSinkStats struct {
+	Written int64
+	Dropped int64
+	Errors  int64
+}
+
 type jsonlEventSink struct {
 	mu       sync.Mutex
 	path     string
 	maxBytes int64
 	file     *os.File
 	written  int64
+
+	queueMu sync.RWMutex
+	closed  bool
+	queue   chan Hit
+	wg      sync.WaitGroup
+
+	writtenTotal atomic.Int64
+	droppedTotal atomic.Int64
+	errorsTotal  atomic.Int64
 }
 
 func openJSONLEventSink(filePath string, maxBytes int64) (*jsonlEventSink, error) {
@@ -58,7 +76,63 @@ func openJSONLEventSink(filePath string, maxBytes int64) (*jsonlEventSink, error
 	if info, err := f.Stat(); err == nil {
 		written = info.Size()
 	}
-	return &jsonlEventSink{path: filePath, maxBytes: maxBytes, file: f, written: written}, nil
+	sink := &jsonlEventSink{
+		path:     filePath,
+		maxBytes: maxBytes,
+		file:     f,
+		written:  written,
+		queue:    make(chan Hit, eventSinkQueueCap),
+	}
+	sink.wg.Go(func() {
+		for h := range sink.queue {
+			sink.writeHit(h)
+		}
+	})
+	return sink, nil
+}
+
+func (e *jsonlEventSink) enqueueHit(h Hit) {
+	if e == nil || sinkEventType(h) == "" {
+		return
+	}
+	e.queueMu.RLock()
+	if e.closed {
+		e.queueMu.RUnlock()
+		e.droppedTotal.Add(1)
+		return
+	}
+	select {
+	case e.queue <- h:
+	default:
+		e.droppedTotal.Add(1)
+	}
+	e.queueMu.RUnlock()
+}
+
+func (e *jsonlEventSink) stats() EventSinkStats {
+	if e == nil {
+		return EventSinkStats{}
+	}
+	return EventSinkStats{
+		Written: e.writtenTotal.Load(),
+		Dropped: e.droppedTotal.Load(),
+		Errors:  e.errorsTotal.Load(),
+	}
+}
+
+func (e *jsonlEventSink) reopenLocked() error {
+	f, err := os.OpenFile(e.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		e.file = nil
+		return err
+	}
+	e.file = f
+	if info, statErr := f.Stat(); statErr == nil {
+		e.written = info.Size()
+	} else {
+		e.written = 0
+	}
+	return nil
 }
 
 func (e *jsonlEventSink) writeHit(h Hit) {
@@ -89,6 +163,7 @@ func (e *jsonlEventSink) writeHit(h Hit) {
 	}
 	line, err := json.Marshal(rec)
 	if err != nil {
+		e.errorsTotal.Add(1)
 		return
 	}
 	line = append(line, '\n')
@@ -96,27 +171,53 @@ func (e *jsonlEventSink) writeHit(h Hit) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.file == nil {
-		return
+		if err := e.reopenLocked(); err != nil {
+			e.errorsTotal.Add(1)
+			return
+		}
 	}
 	if e.written+int64(len(line)) > e.maxBytes {
 		_ = e.file.Close()
-		_ = os.Rename(e.path, e.path+".1")
-		next, err := os.OpenFile(e.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-		if err != nil {
-			e.file = nil
-			return
+		e.file = nil
+		if renameErr := os.Rename(e.path, e.path+".1"); renameErr != nil {
+			// Rotation failed: keep the original file intact by reopening with O_APPEND
+			// rather than truncating away unread events.
+			e.errorsTotal.Add(1)
+			if openErr := e.reopenLocked(); openErr != nil {
+				e.errorsTotal.Add(1)
+				return
+			}
+		} else {
+			next, openErr := os.OpenFile(e.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+			if openErr != nil {
+				e.errorsTotal.Add(1)
+				return
+			}
+			e.file = next
+			e.written = 0
 		}
-		e.file = next
-		e.written = 0
 	}
-	n, _ := e.file.Write(line)
+	n, writeErr := e.file.Write(line)
 	e.written += int64(n)
+	if writeErr != nil || n != len(line) {
+		e.errorsTotal.Add(1)
+		return
+	}
+	e.writtenTotal.Add(1)
 }
 
 func (e *jsonlEventSink) close() error {
 	if e == nil {
 		return nil
 	}
+	e.queueMu.Lock()
+	if !e.closed {
+		e.closed = true
+		close(e.queue)
+	}
+	e.queueMu.Unlock()
+	e.wg.Wait()
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.file == nil {
@@ -168,6 +269,14 @@ func (s *Store) CloseEventSink() error {
 	s.eventSink = nil
 	s.mu.Unlock()
 	return sink.close()
+}
+
+// EventSinkStats returns cumulative JSONL export counters for the active sink.
+func (s *Store) EventSinkStats() EventSinkStats {
+	s.mu.RLock()
+	sink := s.eventSink
+	s.mu.RUnlock()
+	return sink.stats()
 }
 
 func (s *Store) emitSinkHit(h Hit) {

@@ -144,3 +144,87 @@ func TestTrustedMonitorCIDRBypassesCrawlerThrottle(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeHitAndMatchExportInBothOrders(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		hitFirst bool
+	}{
+		{name: "rule_before_access", hitFirst: false},
+		{name: "access_before_rule", hitFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			sinkPath := filepath.Join(dir, "gate-events.jsonl")
+			rt := &stubMultiRuntime{}
+			store, err := OpenNativeMulti(filepath.Join(dir, "policy.json"), []string{"default", "app.example.test"}, false, rt)
+			if err != nil {
+				t.Fatalf("OpenNativeMulti: %v", err)
+			}
+			if err := store.EnableEventSink(sinkPath, 1<<20); err != nil {
+				t.Fatalf("EnableEventSink: %v", err)
+			}
+			reqID := "0123456789abcdef0123456789abcdef"
+			if tc.hitFirst {
+				store.NativeHit("app.example.test", reqID, "203.0.113.42", "GET", 200, true)
+				store.NativeMatch("app.example.test", reqID, 941100)
+			} else {
+				store.NativeMatch("app.example.test", reqID, 941100)
+				store.NativeHit("app.example.test", reqID, "203.0.113.42", "GET", 200, true)
+			}
+			// CloseEventSink must flush and drain all queued native sink events.
+			if err := store.CloseEventSink(); err != nil {
+				t.Fatalf("CloseEventSink: %v", err)
+			}
+			data, err := os.ReadFile(sinkPath)
+			if err != nil {
+				t.Fatalf("ReadFile sink: %v", err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+			if len(lines) != 1 || lines[0] == "" {
+				t.Fatalf("expected 1 JSONL row for %s, got %d (%q)", tc.name, len(lines), string(data))
+			}
+			var ev SinkEvent
+			if err := json.Unmarshal([]byte(lines[0]), &ev); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if ev.SiteID != "app.example.test" || ev.EventType != "waf.detected" || ev.RuleID != 941100 {
+				t.Fatalf("unexpected sink event: %+v", ev)
+			}
+		})
+	}
+}
+
+func TestEventSinkFailedRotationPreservesPriorRecords(t *testing.T) {
+	dir := t.TempDir()
+	sinkPath := filepath.Join(dir, "events.jsonl")
+	// Pre-create a non-empty directory at events.jsonl.1 so os.Rename(sinkPath, sinkPath+".1") fails.
+	blockerDir := sinkPath + ".1"
+	if err := os.MkdirAll(blockerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blockerDir, "keep"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sink, err := openJSONLEventSink(sinkPath, 150)
+	if err != nil {
+		t.Fatalf("openJSONLEventSink: %v", err)
+	}
+	defer sink.close()
+
+	sink.writeHit(Hit{SiteID: "one", Action: "blocked", IP: "203.0.113.1", Method: "GET", Route: "/a", Status: 403, RuleID: 941100, RequestID: "r1"})
+	sink.writeHit(Hit{SiteID: "one", Action: "blocked", IP: "203.0.113.2", Method: "GET", Route: "/b", Status: 403, RuleID: 941100, RequestID: "r2"})
+
+	data, err := os.ReadFile(sinkPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("failed rotation truncated file: got %d lines, want 2:\n%s", len(lines), string(data))
+	}
+	if stats := sink.stats(); stats.Written != 2 || stats.Errors < 1 {
+		t.Fatalf("unexpected stats after failed rotation: %+v", stats)
+	}
+}

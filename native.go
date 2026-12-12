@@ -63,8 +63,12 @@ func (s *Store) NativeMatch(site, id string, rule int) {
 	if s.native == nil || state == nil || !validNativeID(id) || rule <= 0 || rule > 999999999 {
 		return
 	}
+	var (
+		upgradedHit Hit
+		shouldEmit  bool
+		sink        *jsonlEventSink
+	)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	route, action := "site", "detected"
 	if label, ok := state.nativeLabels[id]; ok {
 		route = label.route
@@ -75,6 +79,7 @@ func (s *Store) NativeMatch(site, id string, rule int) {
 		if h.RequestID != id {
 			continue
 		}
+		prevAction := h.Action
 		if h.RuleID == 0 {
 			h.RuleID = rule
 		}
@@ -89,9 +94,18 @@ func (s *Store) NativeMatch(site, id string, rule int) {
 		}
 		action = h.Action
 		route = h.Route
+		if h.Action != prevAction && sinkEventType(*h) != "" {
+			upgradedHit = *h
+			shouldEmit = true
+			sink = s.eventSink
+		}
 		break
 	}
 	s.recordLocked(site, Event{Route: route, RuleID: rule, RequestID: id, Action: action})
+	s.mu.Unlock()
+	if shouldEmit && sink != nil {
+		sink.enqueueHit(upgradedHit)
+	}
 }
 
 // NativeHit imports only the fixed-format access fields. An edge rejection is
@@ -107,7 +121,6 @@ func (s *Store) NativeHit(site, id, peer, method string, status int, upstream bo
 		h.Action = "rejected"
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if label, ok := state.nativeLabels[id]; ok {
 		h.Route, h.Class, h.Target, h.UserAgent = label.route, label.class, label.target, label.userAgent
 		delete(state.nativeLabels, id)
@@ -134,7 +147,9 @@ func (s *Store) NativeHit(site, id, peer, method string, status int, upstream bo
 		h.Time = time.Now().UTC()
 	}
 	s.recordHitLocked(state, h)
-	if sink := s.eventSink; sink != nil {
-		go sink.writeHit(h)
+	sink := s.eventSink
+	s.mu.Unlock()
+	if sink != nil && sinkEventType(h) != "" {
+		sink.enqueueHit(h)
 	}
 }
