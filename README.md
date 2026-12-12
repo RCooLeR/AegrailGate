@@ -15,11 +15,11 @@ go build ./...
 **PressProut.** Place the Gate and Pressprout checkouts next to each other. From Gate, create the local Go workspace once if it is absent. To run a test installation initialized by the PressProut installer:
 
 ```powershell
-if (!(Test-Path go.work)) { go work init . ../Pressprout }
+if (!(Test-Path go.work)) { go work init . ../../pressprout/Pressprout }
 $env:GOWORK = (Resolve-Path go.work).Path
-Push-Location ../Pressprout
+Push-Location ../../pressprout/Pressprout
 # Set the normal database settings for your disposable local installation.
-go run -tags aegrailgate ./cmd/pressprout serve --aegrail-gate-state ../AegrailGate/state/pressprout.json --admin-origin http://desk.localhost:8080
+go run -tags aegrailgate ./cmd/pressprout serve --aegrail-gate-state ../../aegrail/AegrailGate/state/pressprout.json --admin-origin http://desk.localhost:8080
 Pop-Location
 ```
 
