@@ -28,7 +28,7 @@ func (s *Store) serveMetrics(w http.ResponseWriter, r *http.Request, scope strin
 	for _, site := range v.Sites {
 		fmt.Fprintf(&b, "aegrail_gate_policy_revision{site=%q} %d\n", site.ID, site.Active.Version)
 	}
-	b.WriteString("# HELP aegrail_gate_policy_enforce Whether the active policy is in enforce mode (1) or detect-only (0).\n")
+	b.WriteString("# HELP aegrail_gate_policy_enforce Whether the active policy is in enforce mode (1) or non-enforcing (0).\n")
 	b.WriteString("# TYPE aegrail_gate_policy_enforce gauge\n")
 	for _, site := range v.Sites {
 		val := 0
@@ -36,6 +36,17 @@ func (s *Store) serveMetrics(w http.ResponseWriter, r *http.Request, scope strin
 			val = 1
 		}
 		fmt.Fprintf(&b, "aegrail_gate_policy_enforce{site=%q} %d\n", site.ID, val)
+	}
+	b.WriteString("# HELP aegrail_gate_policy_mode Active policy mode per site (1 for active mode, 0 otherwise).\n")
+	b.WriteString("# TYPE aegrail_gate_policy_mode gauge\n")
+	for _, site := range v.Sites {
+		for _, mode := range []string{"detect-only", "enforce", "bypass"} {
+			val := 0
+			if site.Active.Policy.Mode == mode {
+				val = 1
+			}
+			fmt.Fprintf(&b, "aegrail_gate_policy_mode{site=%q,mode=%q} %d\n", site.ID, mode, val)
+		}
 	}
 	b.WriteString("# HELP aegrail_gate_active_lockouts Current active temporary IP lockouts per site.\n")
 	b.WriteString("# TYPE aegrail_gate_active_lockouts gauge\n")
@@ -63,6 +74,16 @@ func (s *Store) serveMetrics(w http.ResponseWriter, r *http.Request, scope strin
 	for _, site := range v.Sites {
 		fmt.Fprintf(&b, "aegrail_gate_recent_events_total{site=%q} %d\n", site.ID, len(site.Events))
 	}
+	sinkStats := s.EventSinkStats()
+	b.WriteString("# HELP aegrail_gate_sink_events_written_total Cumulative sanitized events written to the JSONL sink.\n")
+	b.WriteString("# TYPE aegrail_gate_sink_events_written_total counter\n")
+	fmt.Fprintf(&b, "aegrail_gate_sink_events_written_total %d\n", sinkStats.Written)
+	b.WriteString("# HELP aegrail_gate_sink_events_dropped_total Cumulative sanitized events dropped due to a full or closed sink queue.\n")
+	b.WriteString("# TYPE aegrail_gate_sink_events_dropped_total counter\n")
+	fmt.Fprintf(&b, "aegrail_gate_sink_events_dropped_total %d\n", sinkStats.Dropped)
+	b.WriteString("# HELP aegrail_gate_sink_errors_total Cumulative JSONL sink write, open, or rotation errors.\n")
+	b.WriteString("# TYPE aegrail_gate_sink_errors_total counter\n")
+	fmt.Fprintf(&b, "aegrail_gate_sink_errors_total %d\n", sinkStats.Errors)
 
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

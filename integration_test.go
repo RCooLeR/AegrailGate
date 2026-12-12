@@ -228,3 +228,30 @@ func TestEventSinkFailedRotationPreservesPriorRecords(t *testing.T) {
 		t.Fatalf("unexpected stats after failed rotation: %+v", stats)
 	}
 }
+
+func TestMetricsExposesAllModesAndCumulativeSinkCounters(t *testing.T) {
+	dir := t.TempDir()
+	rt := &stubMultiRuntime{}
+	store, err := OpenNativeMulti(filepath.Join(dir, "policy.json"), []string{"default", "bypass.example.test"}, false, rt)
+	if err != nil {
+		t.Fatalf("OpenNativeMulti: %v", err)
+	}
+	if err := store.change("bypass.example.test", 1, "apply", Policy{SchemaVersion: 2, Mode: "bypass", ParanoiaLevel: 1}); err != nil {
+		t.Fatalf("switch to bypass: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	store.MetricsHandler("").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		`aegrail_gate_policy_mode{site="bypass.example.test",mode="bypass"} 1`,
+		`aegrail_gate_policy_mode{site="bypass.example.test",mode="detect-only"} 0`,
+		`aegrail_gate_policy_mode{site="default",mode="detect-only"} 1`,
+		`aegrail_gate_sink_events_written_total 0`,
+		`aegrail_gate_sink_events_dropped_total 0`,
+		`aegrail_gate_sink_errors_total 0`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("metrics missing %q in:\n%s", want, body)
+		}
+	}
+}

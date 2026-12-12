@@ -71,9 +71,9 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 		}
 	}
 	if defaultMode == "bypass" {
-		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=bypass',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',%s\"\n", defaultPL, gate.CRSBaselineInitActions())
+		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=bypass',setvar:'tx.aegrail_host_matched=0',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',%s\"\n", defaultPL, gate.CRSBaselineInitActions())
 	} else {
-		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=%s',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',%s\"\n", defaultMode, defaultPL, gate.CRSBaselineInitActions())
+		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=%s',setvar:'tx.aegrail_host_matched=0',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',%s\"\n", defaultMode, defaultPL, gate.CRSBaselineInitActions())
 	}
 
 	// Dynamic per-Host phase:1 dispatch rules (IDs 1300000+ never collide with CRS or Gate core IDs).
@@ -87,14 +87,14 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 		pl := max(1, p.ParanoiaLevel)
 
 		if p.Mode == "bypass" {
-			fmt.Fprintf(&config, "SecRule REQUEST_HEADERS:Host \"@rx %s\" \"id:%d,phase:1,pass,t:none,nolog,ctl:ruleEngine=Off,setvar:'tx.aegrail_mode=bypass'\"\n", hostPattern, nextID)
+			fmt.Fprintf(&config, "SecRule REQUEST_HEADERS:Host \"@rx %s\" \"id:%d,phase:1,pass,t:none,nolog,ctl:ruleEngine=Off,setvar:'tx.aegrail_mode=bypass',setvar:'tx.aegrail_host_matched=1'\"\n", hostPattern, nextID)
 			nextID++
 			continue
 		}
 
 		// Set mode, paranoia level, and per-host disabled rules in one Host match.
 		var actions strings.Builder
-		fmt.Fprintf(&actions, "id:%d,phase:1,pass,t:none,nolog,setvar:'tx.aegrail_mode=%s',setvar:'tx.blocking_paranoia_level=%d'", nextID, p.Mode, pl)
+		fmt.Fprintf(&actions, "id:%d,phase:1,pass,t:none,nolog,setvar:'tx.aegrail_mode=%s',setvar:'tx.aegrail_host_matched=1',setvar:'tx.blocking_paranoia_level=%d'", nextID, p.Mode, pl)
 		nextID++
 		for _, rid := range p.DisabledRules {
 			fmt.Fprintf(&actions, ",ctl:ruleRemoveById=%d", rid)
@@ -116,6 +116,37 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 				ctl = fmt.Sprintf("ctl:ruleRemoveTargetById=%d;%s", ex.RuleID, ex.Target)
 			}
 			fmt.Fprintf(&config, "SecRule REQUEST_HEADERS:Host \"@rx %s\" \"id:%d,phase:1,pass,t:none,nolog,chain\"\n", hostPattern, nextID)
+			nextID++
+			fmt.Fprintf(&config, "    SecRule REQUEST_METHOD \"@streq %s\" \"t:none,chain\"\n", ex.Method)
+			fmt.Fprintf(&config, "        SecRule REQUEST_URI_RAW \"@rx %s\" \"t:none,%s\"\n", uriPattern, ctl)
+		}
+	}
+
+	// Apply fallback ("default") site disabled rules and exceptions only when no named host matched.
+	if def, ok := policies["default"]; ok && def.Mode != "bypass" {
+		if len(def.DisabledRules) > 0 {
+			var actions strings.Builder
+			fmt.Fprintf(&actions, "id:%d,phase:1,pass,t:none,nolog", nextID)
+			nextID++
+			for _, rid := range def.DisabledRules {
+				fmt.Fprintf(&actions, ",ctl:ruleRemoveById=%d", rid)
+			}
+			fmt.Fprintf(&config, "SecRule TX:aegrail_host_matched \"@eq 0\" \"%s\"\n", actions.String())
+		}
+		for _, ex := range def.Exceptions {
+			uriPattern := fmt.Sprintf("^%s(?:[?].*)?$", regexp.QuoteMeta(ex.Route))
+			if ex.Match == "prefix" {
+				if ex.Route == "/" {
+					uriPattern = "^/"
+				} else {
+					uriPattern = fmt.Sprintf("^%s(?:/|[?]|$)", regexp.QuoteMeta(strings.TrimSuffix(ex.Route, "/")))
+				}
+			}
+			ctl := fmt.Sprintf("ctl:ruleRemoveById=%d", ex.RuleID)
+			if ex.Target != "" {
+				ctl = fmt.Sprintf("ctl:ruleRemoveTargetById=%d;%s", ex.RuleID, ex.Target)
+			}
+			fmt.Fprintf(&config, "SecRule TX:aegrail_host_matched \"@eq 0\" \"id:%d,phase:1,pass,t:none,nolog,chain\"\n", nextID)
 			nextID++
 			fmt.Fprintf(&config, "    SecRule REQUEST_METHOD \"@streq %s\" \"t:none,chain\"\n", ex.Method)
 			fmt.Fprintf(&config, "        SecRule REQUEST_URI_RAW \"@rx %s\" \"t:none,%s\"\n", uriPattern, ctl)

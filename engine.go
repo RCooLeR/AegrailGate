@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corazaconf "github.com/corazawaf/coraza-coreruleset/coraza/v3"
@@ -23,6 +24,7 @@ const (
 	maxRequestBody               = 1 << 20
 	DemoRuleID                   = 100001
 	defaultInspectionConcurrency = 64
+	defaultInFlightBodyBudget    = 64 << 20 // 64 MiB across concurrent body reads
 	inspectionWaitTimeout        = 50 * time.Millisecond
 )
 
@@ -44,13 +46,39 @@ type exceptionScope struct {
 }
 
 type corazaEngine struct {
-	base       coraza.WAF
-	exact      map[string]int
-	prefixes   []exceptionScope
-	mode       string
-	protection *Protection
-	active     chan struct{}
-	detectors  map[int]bool
+	base              coraza.WAF
+	exact             map[string]int
+	prefixes          []exceptionScope
+	mode              string
+	protection        *Protection
+	active            chan struct{}
+	inFlightBodyBytes atomic.Int64
+	detectors         map[int]bool
+}
+
+func (e *corazaEngine) tryReserveBodyBytes(n int64) bool {
+	if n <= 0 {
+		return true
+	}
+	budget := int64(defaultInFlightBodyBudget)
+	if n > budget {
+		budget = n
+	}
+	for {
+		cur := e.inFlightBodyBytes.Load()
+		if cur+n > budget {
+			return false
+		}
+		if e.inFlightBodyBytes.CompareAndSwap(cur, cur+n) {
+			return true
+		}
+	}
+}
+
+func (e *corazaEngine) releaseBodyBytes(n int64) {
+	if n > 0 {
+		e.inFlightBodyBytes.Add(-n)
+	}
 }
 
 func compilePolicy(p Policy) (engine, error)     { return buildEngine(p, false) }
@@ -199,11 +227,27 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 		return
 	}
 	// Read the bounded body before acquiring a Coraza inspection slot so slow
-	// clients cannot starve inspection concurrency for other visitors.
+	// clients cannot starve inspection concurrency for other visitors, while
+	// bounding total concurrent buffered body memory across requests.
 	var body []byte
 	var inspectBody []byte
 	decompressedGzip := false
+	var reservedBytes int64
+	defer func() {
+		if reservedBytes > 0 {
+			e.releaseBodyBytes(reservedBytes)
+		}
+	}()
 	if r.Body != nil && r.Body != http.NoBody {
+		initialReserve := bodyLimit
+		if r.ContentLength > 0 && r.ContentLength < bodyLimit {
+			initialReserve = r.ContentLength
+		}
+		if !e.tryReserveBodyBytes(initialReserve) {
+			reject(http.StatusServiceUnavailable)
+			return
+		}
+		reservedBytes += initialReserve
 		rc := http.NewResponseController(w)
 		// A real server must expose read deadlines, including through Unwrap wrappers.
 		if err := rc.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -222,9 +266,18 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 			reject(http.StatusRequestEntityTooLarge)
 			return
 		}
+		if delta := initialReserve - int64(len(body)); delta > 0 {
+			e.releaseBodyBytes(delta)
+			reservedBytes -= delta
+		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		inspectBody = body
 		if decompressGzip && strings.EqualFold(contentEncoding, "gzip") && len(body) > 0 {
+			if !e.tryReserveBodyBytes(bodyLimit) {
+				reject(http.StatusServiceUnavailable)
+				return
+			}
+			reservedBytes += bodyLimit
 			gz, gzErr := gzip.NewReader(bytes.NewReader(body))
 			if gzErr != nil {
 				reject(http.StatusBadRequest)
@@ -239,6 +292,10 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 			if int64(len(decompressed)) > bodyLimit {
 				reject(http.StatusRequestEntityTooLarge)
 				return
+			}
+			if delta := bodyLimit - int64(len(decompressed)); delta > 0 {
+				e.releaseBodyBytes(delta)
+				reservedBytes -= delta
 			}
 			inspectBody = decompressed
 			decompressedGzip = true

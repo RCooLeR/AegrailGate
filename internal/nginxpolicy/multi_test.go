@@ -57,6 +57,49 @@ func TestRenderMultiSiteEnforceDetectAndBypassInOneWAF(t *testing.T) {
 	}
 }
 
+func TestRenderMultiSiteAppliesDefaultExceptionsOnlyToFallbackHosts(t *testing.T) {
+	bundle := t.TempDir()
+	if err := Bundle(bundle); err != nil {
+		t.Fatalf("Bundle: %v", err)
+	}
+	policies := map[string]gate.Policy{
+		"default":           {SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 1, Exceptions: []gate.Exception{{RuleID: gate.DemoRuleID, Route: "/health", Method: "GET"}}},
+		"shop.example.test": {SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 1},
+	}
+	rendered, err := RenderMultiSite(policies, bundle, true)
+	if err != nil {
+		t.Fatalf("RenderMultiSite: %v", err)
+	}
+	waf, err := coraza.NewWAF(coraza.NewWAFConfig().WithDirectives(string(rendered)))
+	if err != nil {
+		t.Fatalf("coraza.NewWAF: %v", err)
+	}
+	run := func(host, uri string) int {
+		tx := waf.NewTransaction()
+		defer func() { _ = tx.Close() }()
+		tx.ProcessConnection("198.51.100.1", 1234, "127.0.0.1", 80)
+		tx.ProcessURI(uri, "GET", "HTTP/1.1")
+		tx.AddRequestHeader("Host", host)
+		tx.AddRequestHeader("X-AegrailGate-Demo", "marker")
+		if it := tx.ProcessRequestHeaders(); it != nil {
+			return it.Status
+		}
+		if it, _ := tx.ProcessRequestBody(); it != nil {
+			return it.Status
+		}
+		return 200
+	}
+	if code := run("unlisted.example.test", "/health"); code != 200 {
+		t.Fatalf("unlisted host /health with default exception = %d, want 200", code)
+	}
+	if code := run("unlisted.example.test", "/other"); code != 403 {
+		t.Fatalf("unlisted host /other = %d, want 403", code)
+	}
+	if code := run("shop.example.test", "/health"); code != 403 {
+		t.Fatalf("named host shop.example.test /health should not inherit default exception = %d, want 403", code)
+	}
+}
+
 func TestRenderMultiSiteAllowsRESTMethodsAndBlocksUnsupported(t *testing.T) {
 	bundle := t.TempDir()
 	if err := Bundle(bundle); err != nil {
