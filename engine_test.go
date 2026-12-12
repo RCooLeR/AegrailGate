@@ -119,6 +119,34 @@ func TestUnsafeExceptionsRejected(t *testing.T) {
 	}
 }
 
+func TestPrefixExceptionMatchesTrailingSlashParity(t *testing.T) {
+	e, err := compileDemoPolicy(Policy{
+		SchemaVersion: 2,
+		Mode:          "enforce",
+		Exceptions:    []Exception{{RuleID: DemoRuleID, Route: "/api/v1/content/", Match: "prefix", Method: "PUT"}},
+	})
+	if err != nil {
+		t.Fatalf("compileDemoPolicy: %v", err)
+	}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api/v1/content", 204},
+		{"/api/v1/content/", 204},
+		{"/api/v1/content/123", 204},
+		{"/api/v1/contents", 403},
+	} {
+		r := httptest.NewRequest("PUT", tc.path, nil)
+		r.Header.Set("X-AegrailGate-Demo", "marker")
+		w := httptest.NewRecorder()
+		e.serve("one", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }), w, r, func(Event) {})
+		if w.Code != tc.want {
+			t.Errorf("PUT %s = %d, want %d", tc.path, w.Code, tc.want)
+		}
+	}
+}
+
 func TestUnknownBodyLimitAndRealReadTimeout(t *testing.T) {
 	e, err := compilePolicy(Policy{SchemaVersion: 1, Mode: "enforce"})
 	if err != nil {

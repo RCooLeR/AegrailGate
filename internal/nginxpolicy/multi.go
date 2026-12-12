@@ -71,9 +71,9 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 		}
 	}
 	if defaultMode == "bypass" {
-		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=bypass',setvar:'tx.aegrail_host_matched=0',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',%s\"\n", defaultPL, gate.CRSBaselineInitActions())
+		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=bypass',setvar:'tx.aegrail_host_matched=0',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d',%s\"\n", defaultPL, defaultPL, gate.CRSBaselineInitActions())
 	} else {
-		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=%s',setvar:'tx.aegrail_host_matched=0',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=4',%s\"\n", defaultMode, defaultPL, gate.CRSBaselineInitActions())
+		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=%s',setvar:'tx.aegrail_host_matched=0',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d',%s\"\n", defaultMode, defaultPL, defaultPL, gate.CRSBaselineInitActions())
 	}
 
 	// Dynamic per-Host phase:1 dispatch rules (IDs 1300000+ never collide with CRS or Gate core IDs).
@@ -94,7 +94,7 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 
 		// Set mode, paranoia level, and per-host disabled rules in one Host match.
 		var actions strings.Builder
-		fmt.Fprintf(&actions, "id:%d,phase:1,pass,t:none,nolog,setvar:'tx.aegrail_mode=%s',setvar:'tx.aegrail_host_matched=1',setvar:'tx.blocking_paranoia_level=%d'", nextID, p.Mode, pl)
+		fmt.Fprintf(&actions, "id:%d,phase:1,pass,t:none,nolog,setvar:'tx.aegrail_mode=%s',setvar:'tx.aegrail_host_matched=1',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d'", nextID, p.Mode, pl, pl)
 		nextID++
 		for _, rid := range p.DisabledRules {
 			fmt.Fprintf(&actions, ",ctl:ruleRemoveById=%d", rid)

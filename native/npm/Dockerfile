@@ -65,10 +65,11 @@ COPY --from=helper-build /etc/aegrail-gate/rules /etc/aegrail-gate/rules
 RUN ldconfig && mkdir -p /var/lib/aegrail-gate/npm /data/aegrail-gate
 
 # Load Coraza module and enable shared multi-site rules in http context.
-COPY native/npm/50-coraza.conf /etc/nginx/modules/50-coraza.conf
-COPY native/npm/00-aegrail-gate.conf /etc/nginx/conf.d/00-aegrail-gate.conf
-COPY native/npm/aegrail-server-proxy.conf /etc/aegrail-gate/npm-server-proxy.conf
+COPY --chmod=0644 native/npm/50-coraza.conf /etc/nginx/modules/50-coraza.conf
+COPY --chmod=0644 native/npm/00-aegrail-gate.conf /etc/nginx/conf.d/00-aegrail-gate.conf
+COPY --chmod=0644 native/npm/aegrail-server-proxy.conf /etc/aegrail-gate/npm-server-proxy.conf
 COPY native/npm/errors/ /etc/aegrail-gate/errors/
+RUN chmod -R a+rX /etc/aegrail-gate/errors
 
 # Restore real visitor IP from CF-Connecting-IP (Cloudflare Tunnel) with clean
 # fallback to $remote_addr on direct LAN requests, without duplicating nginx.conf directives.

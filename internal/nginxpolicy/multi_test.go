@@ -170,3 +170,50 @@ func TestRenderMultiSiteAllowsRESTMethodsAndBlocksUnsupported(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderMultiSiteDetectionParanoiaMatchesHostLevel(t *testing.T) {
+	bundle := t.TempDir()
+	if err := Bundle(bundle); err != nil {
+		t.Fatalf("Bundle: %v", err)
+	}
+	policies := map[string]gate.Policy{
+		"default":          {SchemaVersion: 2, Mode: "detect-only", ParanoiaLevel: 1},
+		"pl1.example.test": {SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 1},
+		"pl4.example.test": {SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 4},
+	}
+	rendered, err := RenderMultiSite(policies, bundle, false)
+	if err != nil {
+		t.Fatalf("RenderMultiSite: %v", err)
+	}
+	waf, err := coraza.NewWAF(coraza.NewWAFConfig().WithDirectives(string(rendered)))
+	if err != nil {
+		t.Fatalf("coraza.NewWAF: %v", err)
+	}
+	run := func(host string) (int, map[int]bool) {
+		tx := waf.NewTransaction()
+		defer func() { _ = tx.Close() }()
+		tx.ProcessConnection("198.51.100.1", 1234, "127.0.0.1", 80)
+		tx.ProcessURI("/", "GET", "HTTP/1.1")
+		tx.AddRequestHeader("Host", host)
+		tx.AddRequestHeader("User-Agent", "Mozilla/5.0")
+		tx.AddRequestHeader("X-Format", "Hello!")
+		status := 200
+		if it := tx.ProcessRequestHeaders(); it != nil {
+			status = it.Status
+		} else if it, _ := tx.ProcessRequestBody(); it != nil {
+			status = it.Status
+		}
+		matched := map[int]bool{}
+		for _, r := range tx.MatchedRules() {
+			matched[r.Rule().ID()] = true
+		}
+		return status, matched
+	}
+	// Rule 920274 is a PL4 detector: must NOT fire on a PL1 host, MUST fire and block on a PL4 host.
+	if status, matched := run("pl1.example.test"); status != 200 || matched[920274] {
+		t.Fatalf("pl1 host: status=%d matched[920274]=%v, want 200 and false", status, matched[920274])
+	}
+	if status, matched := run("pl4.example.test"); status != 403 || !matched[920274] {
+		t.Fatalf("pl4 host: status=%d matched[920274]=%v, want 403 and true", status, matched[920274])
+	}
+}

@@ -150,8 +150,14 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 			}
 			cfg = cfg.WithDirectives(fmt.Sprintf(`SecRule REQUEST_HEADERS:X-AegrailGate-Internal-Scope "@contains ,%d," "%s"`, index, actions))
 		}
-		cfg = cfg.WithDirectivesFromFile("@owasp_crs/*.conf")
-		cfg = cfg.WithDirectives(CRSBaselinePostDirectives())
+		rules, err := fs.Glob(coreruleset.FS, "@owasp_crs/REQUEST-*.conf")
+		if err != nil {
+			return nil, fmt.Errorf("list bundled CRS request rules: %w", err)
+		}
+		for _, name := range rules {
+			cfg = cfg.WithDirectivesFromFile(name)
+		}
+		cfg = cfg.WithDirectives("SecRuleRemoveById 905100-905110\n" + CRSBaselinePostDirectives())
 		if demo {
 			cfg = cfg.WithDirectives(`SecRule REQUEST_HEADERS:X-AegrailGate-Demo "@streq marker" "id:100001,phase:1,deny,status:403,nolog"`)
 		}
@@ -186,7 +192,8 @@ func (e *corazaEngine) matchedScopes(method, escapedPath string) string {
 		if sc.method != method {
 			continue
 		}
-		if sc.route == "/" || escapedPath == sc.route || strings.HasPrefix(escapedPath, strings.TrimSuffix(sc.route, "/")+"/") {
+		trimmed := strings.TrimSuffix(sc.route, "/")
+		if sc.route == "/" || escapedPath == trimmed || strings.HasPrefix(escapedPath, trimmed+"/") {
 			matched = append(matched, strconv.Itoa(sc.index))
 		}
 	}
