@@ -16,5 +16,8 @@
 !native/npm/
 !native/npm/50-coraza.conf
 !native/npm/00-aegrail-gate.conf
+!native/npm/aegrail-server-proxy.conf
+!native/npm/errors/
+!native/npm/errors/*.html
 !native/npm/aegrail-gate-run
 **/*_test.go
