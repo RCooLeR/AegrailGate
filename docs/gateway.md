@@ -31,14 +31,16 @@ To show retained paths and query values in Live Traffic, give the relevant site 
 Set `AEGRAIL_GATE_ADMIN_TOKEN_FILE` to a private readable file holding a newly generated random
 token of at least 32 characters. Never store this file in Git. Start with
 `aegrail-gate -config /path/to/config.json`. The Basic authentication username is `admin`; its
-password is that token. Use a tunnel or TLS when admin traffic leaves the local host.
+password is that token.
 
-The admin listener requires an explicit loopback or private IP and must bind separately from
-the public listener. Binding a private IP alone does not provide a firewall: only grant operator
-access to that interface. Every privileged request requires authentication. Mutations require an
+The admin HTTP listener accepts only an explicit loopback IP and port, separate from
+the public listener. Replace any private-network bind with `127.0.0.1:9090` or `[::1]:9090`.
+Use the operator tunnel or terminate TLS on the same machine and forward over loopback.
+Set `admin_origin` to the exact HTTPS origin for a TLS proxy. HTTP origins require a literal
+loopback IP. Every privileged request requires authentication. Mutations require an
 exact matching Origin and pass Go's cross-origin protection. GET requests do not mutate policy.
-The admin TCP listener additionally accepts only `admin_clients` source prefixes (loopback by
-default). Compose binds administration only to container loopback and publishes no admin port.
+The optional `admin_clients` list can narrow the default loopback prefixes (`127.0.0.0/8` and
+`::1/128`). Compose binds administration only to container loopback and publishes no admin port.
 Docker Desktop can masquerade other containers through host-published ports, so a host-loopback
 port mapping does not provide the required isolation.
 There are no anonymous admin health or state endpoints. Authentication attempts are globally
@@ -115,8 +117,8 @@ To stop the disposable stack without deleting its state, run `docker compose sto
 to `admin-tunnel`.
 
 For an existing NPM, add only the prepared gate service to a dedicated shared front network
-and give it an isolated backend network. Use a dedicated inaccessible-to-NPM admin interface
-or loopback listener with an operator tunnel. Never publish the admin or backend publicly.
+and give it an isolated backend network. Use the loopback admin listener with an operator
+tunnel. Never publish the admin or backend publicly.
 No existing production proxy configuration is modified by this repository.
 
 ## Trust and failure behavior
@@ -133,8 +135,8 @@ Dial and TLS handshake timeouts are five seconds, response-header timeout is 15 
 total proxy handling is limited to 30 seconds. Upstream connection/header failures return a
 generic 502; a total timeout before response headers also returns 502. A timeout or disconnect
 after headers aborts the response stream. Proxy responses stream without whole-response buffering.
-The gate rejects WebSocket upgrades. Server headers have a five-second deadline;
-read and write deadlines are 30 and 35 seconds. Headers are limited to 32 KiB. Admin request
+WebSocket upgrades require `protection.allow_websockets`. Server headers have a five-second deadline.
+Read and write deadlines are 30 and 35 seconds. Headers are limited to 32 KiB. Admin request
 bodies are limited to 64 KiB. The shared gate separately bounds inspected request bodies.
 
 The state volume is writable by UID/GID 10001. Run a single gateway writer per state file.

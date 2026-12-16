@@ -636,13 +636,17 @@ func matchRouteRateLimit(rules []RouteRateLimit, requestPath string) (RouteRateL
 	return RouteRateLimit{}, false
 }
 
-func effectiveMaxBodyBytes(p *Protection, requestPath string) int64 {
-	limit := int64(maxRequestBody)
-	if p == nil {
-		return limit
+// SiteBodyLimit returns the byte limit before any route override.
+func (p *Protection) SiteBodyLimit() int64 {
+	if p != nil && p.MaxBodyBytes > 0 {
+		return p.MaxBodyBytes
 	}
-	if p.MaxBodyBytes > 0 {
-		limit = p.MaxBodyBytes
+	return maxRequestBody
+}
+
+func effectiveMaxBodyBytes(p *Protection, requestPath string) int64 {
+	if p == nil {
+		return maxRequestBody
 	}
 	cleanPath := strings.TrimSuffix(requestPath, "/")
 	if cleanPath == "" {
@@ -661,5 +665,5 @@ func effectiveMaxBodyBytes(p *Protection, requestPath string) int64 {
 			return rb.MaxBodyBytes
 		}
 	}
-	return limit
+	return p.SiteBodyLimit()
 }

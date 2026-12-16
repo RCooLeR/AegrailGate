@@ -9,7 +9,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -61,17 +60,13 @@ func run(args []string) error {
 		localAdmin := fs.Bool("local-admin", false, "allow passwordless access through a private local operator tunnel")
 		historyDir := fs.String("request-history-dir", "", "private directory for bounded, redacted request targets and traffic history")
 		eventSink := fs.String("event-sink", "", "optional absolute JSONL path for sanitized WAF events")
-		ipFeedURL := fs.String("ip-feed-url", "", "optional signed IP policy feed URL")
+		ipFeedURL := fs.String("ip-feed-url", "", "optional HTTPS IP policy feed URL")
 		workers := fs.Int("workers", 1, "number of native Nginx worker processes (1-16)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if *workers < 1 || *workers > 16 {
 			return errors.New("workers must be between 1 and 16")
-		}
-		u, err := url.Parse(*origin)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			return errors.New("invalid private admin origin")
 		}
 		return serve(*site, *origin, *demo, *localAdmin, *historyDir, *eventSink, *ipFeedURL, *workers)
 	case "serve-npm":
@@ -80,12 +75,12 @@ func run(args []string) error {
 		rulesDir := fs.String("rules-dir", "/var/lib/aegrail-gate/npm", "directory where shared rules.conf is staged")
 		bundlePath := fs.String("bundle", "/etc/aegrail-gate/rules", "pinned Coraza + CRS bundle directory")
 		npmData := fs.String("npm-data", "/data/nginx", "NPM nginx data directory for host auto-discovery")
-		adminListen := fs.String("admin-listen", "127.0.0.1:9090", "private admin HTTP listen address")
+		adminListen := fs.String("admin-listen", "127.0.0.1:9090", "loopback admin HTTP listen address")
 		origin := fs.String("admin-origin", "http://127.0.0.1:9090", "exact browser origin for admin mutations")
 		localAdmin := fs.Bool("local-admin", false, "allow passwordless admin access on loopback/private tunnel")
 		historyDir := fs.String("request-history-dir", "", "optional directory for redacted request history")
 		eventSink := fs.String("event-sink", "/data/aegrail-gate/gate-events.jsonl", "optional rotating JSONL sink for sanitized WAF events")
-		ipFeedURL := fs.String("ip-feed-url", "", "optional signed IP policy feed URL")
+		ipFeedURL := fs.String("ip-feed-url", "", "optional HTTPS IP policy feed URL")
 		demo := fs.Bool("demo-marker", false, "enable harmless demo marker")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -96,7 +91,24 @@ func run(args []string) error {
 	}
 }
 
+func validateEndpoints(adminListen, origin, ipFeedURL string) error {
+	if err := gateway.ValidateAdminListen(adminListen); err != nil {
+		return err
+	}
+	if err := gateway.ValidateAdminOrigin(origin); err != nil {
+		return err
+	}
+	if ipFeedURL != "" {
+		return gate.ValidateIPFeedURL(ipFeedURL)
+	}
+	return nil
+}
+
 func serve(site, origin string, demo, localAdmin bool, historyDir, eventSink, ipFeedURL string, workers int) (result error) {
+	const adminListen = "127.0.0.1:9090"
+	if err := validateEndpoints(adminListen, origin, ipFeedURL); err != nil {
+		return err
+	}
 	var wrapAdmin func(http.Handler) (http.Handler, error)
 	if localAdmin {
 		wrap, err := gateway.LocalAdmin(origin)
@@ -121,7 +133,7 @@ func serve(site, origin string, demo, localAdmin bool, historyDir, eventSink, ip
 		return err
 	}
 	defer owner.Close()
-	l, err := net.Listen("tcp4", "127.0.0.1:9090")
+	l, err := net.Listen("tcp4", adminListen)
 	if err != nil {
 		return err
 	}
@@ -161,7 +173,7 @@ func serve(site, origin string, demo, localAdmin bool, historyDir, eventSink, ip
 			OnError:     func(err error) { log.Printf("ip feed sync warning: %v", err) },
 		})
 	}
-	store.SetDeployment(site, gate.Deployment{Adapter: "Native Nginx / Coraza", AdminListener: "127.0.0.1:9090", AdminOrigin: origin})
+	store.SetDeployment(site, gate.Deployment{Adapter: "Native Nginx / Coraza", AdminListener: adminListen, AdminOrigin: origin})
 	h, err := wrapAdmin(store.Admin(site))
 	if err != nil {
 		return err
@@ -181,9 +193,8 @@ func serve(site, origin string, demo, localAdmin bool, historyDir, eventSink, ip
 }
 
 func serveNPM(statePath, rulesDir, bundlePath, npmData, adminListen, origin string, localAdmin bool, historyDir, eventSink, ipFeedURL string, demo bool) (result error) {
-	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return errors.New("invalid private admin origin")
+	if err := validateEndpoints(adminListen, origin, ipFeedURL); err != nil {
+		return err
 	}
 	var wrapAdmin func(http.Handler) (http.Handler, error)
 	if localAdmin {

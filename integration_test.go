@@ -60,6 +60,49 @@ func TestEventSinkEmitsSanitizedJSONLAndRotates(t *testing.T) {
 	}
 }
 
+func TestIPFeedRequiresDirectHTTPS(t *testing.T) {
+	store, err := OpenDemo(filepath.Join(t.TempDir(), "state.json"), []string{"one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpFeed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("insecure feed received a request")
+		_ = json.NewEncoder(w).Encode(IPFeedPayload{Schema: IPFeedSchema})
+	}))
+	defer httpFeed.Close()
+	httpsFeed := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/direct":
+			_ = json.NewEncoder(w).Encode(IPFeedPayload{Schema: IPFeedSchema, BlockIPs: []string{"192.0.2.8"}})
+		case "/local":
+			http.Redirect(w, r, "/direct", http.StatusFound)
+		default:
+			http.Redirect(w, r, httpFeed.URL, http.StatusTemporaryRedirect)
+		}
+	}))
+	defer httpsFeed.Close()
+	client := httpsFeed.Client()
+	cfg := IPFeedConfig{HTTPClient: client, URL: httpsFeed.URL + "/direct"}
+	if err := store.SyncIPFeedOnce(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.BearerToken = "fixture"
+	for _, raw := range []string{httpFeed.URL, httpsFeed.URL + "/local", httpsFeed.URL + "/downgrade", strings.Replace(httpsFeed.URL, "://", "://user@", 1) + "/direct"} {
+		cfg.URL = raw
+		if err := store.SyncIPFeedOnce(t.Context(), cfg); err == nil {
+			t.Errorf("accepted insecure feed or redirect %s", raw)
+		}
+	}
+	if client.CheckRedirect != nil {
+		t.Error("modified caller's HTTP client")
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "192.0.2.8:12345"
+	if rule, _, _ := store.sites["one"].guard.before(effectiveProtection(nil), req); rule != manualBlockRule {
+		t.Fatal("failed refresh replaced the last verified policy")
+	}
+}
+
 func TestSignedIPFeedVerifiesHMACAndAppliesBlocksWithoutMutatingPolicy(t *testing.T) {
 	dir := t.TempDir()
 	store, err := OpenDemo(filepath.Join(dir, "state.json"), []string{"one"})
@@ -76,7 +119,7 @@ func TestSignedIPFeedVerifiesHMACAndAppliesBlocksWithoutMutatingPolicy(t *testin
 	raw, _ := json.Marshal(payload)
 
 	tampered := false
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer feed-token" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return

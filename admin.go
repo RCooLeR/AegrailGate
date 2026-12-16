@@ -313,7 +313,7 @@ func adminURL(site, tab string, query url.Values) string {
 func (s *Store) makePanel(v adminView, current siteView, draft Policy, r *http.Request) panelView {
 	q := r.URL.Query()
 	native := s.native != nil
-	data := panelView{adminView: v, Current: current, Draft: draft, Protection: effectiveProtection(draft.Protection), Tab: adminTabID(q.Get("tab")), Tabs: adminTabs, Query: q.Get("q"), Category: q.Get("category"), Status: q.Get("status"), BodyLimit: maxRequestBody, ExceptionLimit: maxExceptions, EventLimit: maxEvents, HistoryLimit: maxHistory, TrafficLimit: maxHits, PeerLimit: maxGuardPeers, Deployment: s.deployment(current.ID), Versions: adminVersions(native), Native: native}
+	data := panelView{adminView: v, Current: current, Draft: draft, Protection: effectiveProtection(draft.Protection), Tab: adminTabID(q.Get("tab")), Tabs: adminTabs, Query: q.Get("q"), Category: q.Get("category"), Status: q.Get("status"), BodyLimit: int(current.Active.Policy.Protection.SiteBodyLimit()), ExceptionLimit: maxExceptions, EventLimit: maxEvents, HistoryLimit: maxHistory, TrafficLimit: maxHits, PeerLimit: maxGuardPeers, Deployment: s.deployment(current.ID), Versions: adminVersions(native), Native: native}
 	allRules := ruleCatalog(current.Active.Policy, s.demo, native)
 	data.EventRequestID = q.Get("request_id")
 	categories, statuses := map[string]bool{}, map[string]bool{}

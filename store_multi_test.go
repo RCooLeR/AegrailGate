@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -84,6 +85,49 @@ func TestOpenNativeMultiSyncSitesAndBypassMode(t *testing.T) {
 	}
 	if id, _, ok := store2.SitePolicy("unknown.example.test"); !ok || id != "default" {
 		t.Fatalf("unknown host fallback = id:%q ok:%v, want default", id, ok)
+	}
+}
+
+func TestNativeMultiLongHostPolicySurvivesSyncAndRestart(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "policy.json")
+	name := strings.Repeat("a", 63) + ".example.test"
+	other := strings.Repeat("a", 63) + ".other.test"
+	rt := &stubMultiRuntime{}
+	s, err := OpenNativeMulti(statePath, []string{"default", name}, false, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.change(name, 1, "apply", Policy{SchemaVersion: 2, Mode: "enforce"}); err != nil {
+		t.Errorf("apply long hostname: %v", err)
+	}
+	if added, err := s.SyncSites([]string{name, other}); err != nil || added != 1 {
+		t.Errorf("sync added %d, err=%v", added, err)
+	}
+	s, err = OpenNativeMulti(statePath, []string{"default"}, false, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, mode := range map[string]string{name: "enforce", other: "detect-only"} {
+		if id, p, ok := s.SitePolicy(host); !ok || id != host || p.Mode != mode || rt.activated[host].Policy.Mode != mode {
+			t.Errorf("host %s resolved to %s (%s), want its own %s policy", host, id, p.Mode, mode)
+		}
+	}
+}
+
+func TestNativeMultiRejectsIncompleteHostSync(t *testing.T) {
+	rt := &stubMultiRuntime{}
+	s, err := OpenNativeMulti(filepath.Join(t.TempDir(), "policy.json"), []string{"default"}, false, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts := make([]string, maxSites)
+	for i := range hosts {
+		hosts[i] = fmt.Sprintf("site-%d.test", i)
+	}
+	for _, ids := range [][]string{hosts, {"good.test", "invalid/name"}} {
+		if n, err := s.SyncSites(ids); err == nil || n != 0 || len(rt.activated) != 1 {
+			t.Errorf("sync admitted a partial host list: added %d, err=%v", n, err)
+		}
 	}
 }
 

@@ -105,7 +105,7 @@ Use `go test -run TestSitePolicyActivationAndRecovery -v .` to reproduce the mar
 | Inbound condition | Result before the application |
 |---|---|
 | Detector match reaching a blocking decision | Forward and record in detect-only. Record and return 403 in enforce. |
-| Declared or streamed body over 1 MiB | 413 in both modes. |
+| Declared or streamed body over the site or route limit (1 MiB by default) | 413 in both modes. |
 | Malformed or unreadable body, including a body read timeout | 400 in both modes. |
 | Unsupported content coding, trailers or HTTP upgrade | 415 in the middleware. The gateway also rejects CONNECT at dispatch. |
 | Inspection capacity exhausted or body read deadline unavailable | 503 in both modes. |
@@ -120,5 +120,5 @@ The Go preset recognizes requests for WordPress login, admin, REST, XML-RPC and 
 Gate works standalone with no Hub dependency, and provides two opt-in integration contracts when paired with [Aegrail](../Aegrail/README.md):
 
 - **Sanitized JSONL event sink (`aegrail.gate.event.v1`):** `Store.EnableEventSink` (enabled by default in the Nginx Proxy Manager helper at `/var/log/aegrail-gate/events.jsonl`) emits sanitized `waf.detected`, `waf.blocked`, `waf.rejected`, and `waf.lockout` rows without headers, cookies, or bodies. Files rotate to `<path>.1` at 16 MiB while preserving the active file if rename fails. Configure the Aegrail Agent's `gate_events` section with `path` and per-site `site_id` to tail both active and rotated `.1` generations.
-- **Signed IP policy feed (`aegrail.gate.ip_feed.v1`):** `Store.StartIPFeedPoller` polls `/api/v1/integrations/gate/ip-policies` (with bearer token and optional `X-Aegrail-Signature` HMAC verification) and applies synced block/allow lists to every site's traffic guard without mutating policy revisions.
+- **IP policy feed (`aegrail.gate.ip_feed.v1`)** applies synced block and allow lists to every site's traffic guard without changing policy revisions. Set `ip_feed_url` in the gateway or `-ip-feed-url` on the native helper to the final HTTPS URL of `/api/v1/integrations/gate/ip-policies`. Gate rejects HTTP and redirects. Use `AEGRAIL_GATE_IP_FEED_TOKEN` for bearer authentication and `AEGRAIL_GATE_IP_FEED_HMAC_SECRET` to require a valid `X-Aegrail-Signature`. Failed refreshes leave the last accepted snapshot in memory.
 - **Verification:** To confirm end-to-end delivery for a named site, trigger the demo marker in detect-only mode, verify a `waf.detected` row with that `site_id` appears in `events.jsonl` and increments `aegrail_gate_sink_events_written_total`, and confirm it arrives in the Aegrail Hub's Live Traffic view. [Native adapter decision](docs/adr-nginx.md)

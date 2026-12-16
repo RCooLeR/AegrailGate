@@ -57,7 +57,7 @@ for a genuine WordPress backend. It requires no DNS, geolocation, external feed 
 
 State retains at most 4,096 client IPs per site. Active counters and locked clients are never evicted
 to admit a fresh address. If all slots remain occupied, a new client needing tracked state receives
-a capacity decision (HTTP 503 in enforce mode); existing tracked clients continue using their own
+a capacity decision (HTTP 503 in enforce mode and also in native NPM detect-only). Existing tracked clients continue using their own
 allowance. Idle rate-only records expire after one minute. Authentication counters expire at their
 configured window and locks at their lockout deadline. The store's expiration timer prunes idle
 records even without subsequent requests. Counters and temporary locks are process-local and reset

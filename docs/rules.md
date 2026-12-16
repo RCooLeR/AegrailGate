@@ -44,7 +44,7 @@ catalog removes it for the whole selected site. Use an exact exception to
 keep that detector active on the site's other routes.
 Percent-encoded paths do not inherit a plain-path exception.
 
-In the Go adapters, requests are bounded to 1 MiB, buffered entirely in memory and replayed byte
+In the Go adapters, requests default to a 1 MiB limit, are buffered in memory and replayed byte
 for byte. A five-second read deadline is mandatory for a nonempty body;
 ResponseWriter wrappers must implement `Unwrap` or expose deadlines.
 Unsupported deadlines reject with 503. Hosts should also set server header,
@@ -53,11 +53,11 @@ requests per active policy enter inspection; excess requests receive 503.
 Slots and Coraza transaction buffers are released before the backend runs.
 The gateway generates a random request ID, ignores caller supplied IDs, and
 forwards the ID in `X-Request-ID`; events and response headers share that ID.
-CONNECT, upgrades, content codings and trailers are unsupported and rejected.
+CONNECT, unsupported upgrades, unsupported content codings and trailers are rejected.
 Only HTTP/1.x and HTTP/2 requests are supported. Raw URL and body forwarding
 are preserved. No application response is buffered.
 
-The native Nginx adapter enforces the same 1 MiB request limit. Its connector,
+The native Nginx adapters enforce a 1 MiB default with site and route overrides. The connector,
 timeouts and fixed-upstream profile are described in the [native deployment guide](nginx-native.md).
 
 `OpenDemo` additionally enables the harmless exact header

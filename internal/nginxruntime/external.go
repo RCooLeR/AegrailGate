@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -37,8 +38,9 @@ type ExternalRuntime struct {
 	NginxPID    string
 	ReloadNginx bool
 
-	store atomic.Pointer[gate.Store]
-	mu    sync.Mutex
+	store    atomic.Pointer[gate.Store]
+	mu       sync.Mutex
+	degraded chan struct{}
 
 	reqMu        sync.Mutex
 	requestSites map[string]requestSiteEntry
@@ -159,22 +161,24 @@ func (e *ExternalRuntime) ActivateAll(revisions map[string]gate.Revision) error 
 	if err := writeFileAtomic(rulesPath, rules, 0o644); err != nil {
 		return err
 	}
-	if !e.ReloadNginx {
+	if !e.ReloadNginx || !nginxRunning(e.nginxPIDPath()) {
 		return nil
 	}
-	if !nginxRunning(e.nginxPIDPath()) {
-		return nil
-	}
-	if err := exec.Command(e.nginxBin(), "-t", "-c", e.nginxConf()).Run(); err != nil {
+	if err := e.reloadNginx(); err != nil {
 		if hadPrev {
-			_ = writeFileAtomic(rulesPath, prev, 0o644)
+			return errors.Join(err, writeFileAtomic(rulesPath, prev, 0o644))
 		}
+		return err
+	}
+	return nil
+}
+
+// Caller holds mu so recovery never reloads a partially staged generation.
+func (e *ExternalRuntime) reloadNginx() error {
+	if err := exec.Command(e.nginxBin(), "-t", "-c", e.nginxConf()).Run(); err != nil {
 		return errors.New("nginx -t rejected the staged rules")
 	}
 	if err := exec.Command(e.nginxBin(), "-c", e.nginxConf(), "-s", "reload").Run(); err != nil {
-		if hadPrev {
-			_ = writeFileAtomic(rulesPath, prev, 0o644)
-		}
 		return fmt.Errorf("nginx reload failed: %w", err)
 	}
 	return nil
@@ -209,6 +213,10 @@ func (e *ExternalRuntime) ListenIPC(ctx context.Context) error {
 	}
 	go func() { <-ctx.Done(); g.Close(); t.Close() }()
 	go e.serveGuard(g)
+	if e.ReloadNginx {
+		e.degraded = make(chan struct{}, 1)
+		go e.recoverDegradedWorkers(ctx, e.reloadNginx)
+	}
 	go func() {
 		buf := make([]byte, 2048)
 		for {
@@ -224,13 +232,44 @@ func (e *ExternalRuntime) ListenIPC(ctx context.Context) error {
 	return nil
 }
 
+// A worker that lost response feedback refuses admission until replaced. Keep
+// recovery off the telemetry reader and coalesce bursts across NPM workers.
+func (e *ExternalRuntime) recoverDegradedWorkers(ctx context.Context, reload func() error) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-e.degraded:
+		}
+		e.mu.Lock()
+		if ctx.Err() != nil {
+			e.mu.Unlock()
+			return
+		}
+		err := reload()
+		e.mu.Unlock()
+		if err != nil {
+			log.Printf("aegrail-gate: cannot replace degraded NPM workers: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
 func (e *ExternalRuntime) observe(line string) {
-	s := e.store.Load()
-	if s == nil {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "guard-degraded" {
+		select {
+		case e.degraded <- struct{}{}:
+		default:
+		}
 		return
 	}
-	trimmed := strings.TrimSpace(line)
-	if trimmed == "" || trimmed == "guard-degraded" {
+	s := e.store.Load()
+	if s == nil || trimmed == "" {
 		return
 	}
 	if strings.HasPrefix(trimmed, "rule ") {
@@ -330,7 +369,8 @@ func (e *ExternalRuntime) handleGuard(c net.Conn) {
 	}
 	siteID, policy, ok := store.SitePolicy(normalizeHost(msg.Host))
 	if !ok || policy.Mode == "bypass" {
-		_ = json.NewEncoder(c).Encode(nativeaudit.GuardResponse{})
+		// Bypassed workers never call the guard. A mismatch during reload
+		// must not grant a protected transaction an empty allow decision.
 		return
 	}
 	e.rememberRequestSite(msg.ID, siteID)
@@ -352,10 +392,7 @@ func (e *ExternalRuntime) handleGuard(c net.Conn) {
 	_ = json.NewEncoder(c).Encode(nativeaudit.GuardResponse{Rule: rule, Status: status})
 }
 
-var (
-	reServerNameDirective = regexp.MustCompile(`(?m)^\s*server_name\s+([^;]+);`)
-	validDiscoveredHost   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-)
+var reServerNameDirective = regexp.MustCompile(`(?m)^\s*server_name\s+([^;]+);`)
 
 // DiscoverNPMHosts parses configured virtual hostnames from NPM's
 // /data/nginx/proxy_host/*.conf and /data/nginx/custom/http.conf files,
@@ -379,7 +416,7 @@ func DiscoverNPMHosts(npmNginxDir string) []string {
 		for _, m := range reServerNameDirective.FindAllSubmatch(data, -1) {
 			for _, tok := range strings.Fields(string(m[1])) {
 				h := normalizeHost(tok)
-				if h == "" || h == "_" || h == "localhost" || strings.Contains(h, "*") || !validDiscoveredHost.MatchString(h) {
+				if h == "localhost" || !gate.ValidNativeHost(h) {
 					continue
 				}
 				seen[h] = struct{}{}

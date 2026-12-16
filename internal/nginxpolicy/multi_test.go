@@ -13,11 +13,13 @@ func TestRenderMultiSiteEnforceDetectAndBypassInOneWAF(t *testing.T) {
 	if err := Bundle(bundle); err != nil {
 		t.Fatalf("Bundle: %v", err)
 	}
+	longHost := strings.Repeat("a", 63) + ".example.test"
 	policies := map[string]gate.Policy{
-		"default":            {SchemaVersion: 2, Mode: "detect-only", ParanoiaLevel: 1},
-		"shop.example.test":  {SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 1, Exceptions: []gate.Exception{{RuleID: gate.DemoRuleID, Route: "/ok", Method: "GET"}}},
-		"qb.example.test":    {SchemaVersion: 2, Mode: "bypass", ParanoiaLevel: 1},
-		"blog.example.test":  {SchemaVersion: 2, Mode: "detect-only", ParanoiaLevel: 1},
+		longHost:            {SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 1},
+		"default":           {SchemaVersion: 2, Mode: "detect-only", ParanoiaLevel: 1},
+		"shop.example.test": {SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 1, Exceptions: []gate.Exception{{RuleID: gate.DemoRuleID, Route: "/ok", Method: "GET"}}},
+		"qb.example.test":   {SchemaVersion: 2, Mode: "bypass", ParanoiaLevel: 1},
+		"blog.example.test": {SchemaVersion: 2, Mode: "detect-only", ParanoiaLevel: 1},
 	}
 	rendered, err := RenderMultiSite(policies, bundle, true)
 	if err != nil {
@@ -29,7 +31,7 @@ func TestRenderMultiSiteEnforceDetectAndBypassInOneWAF(t *testing.T) {
 	}
 
 	run := func(host, uri string) int {
-		tx := waf.NewTransaction()
+		tx := waf.NewTransactionWithID("private-probe")
 		defer func() { _ = tx.Close() }()
 		tx.ProcessConnection("198.51.100.1", 1234, "127.0.0.1", 80)
 		tx.ProcessURI(uri, "GET", "HTTP/1.1")
@@ -44,6 +46,9 @@ func TestRenderMultiSiteEnforceDetectAndBypassInOneWAF(t *testing.T) {
 		return 200
 	}
 
+	if code := run(strings.ToUpper(longHost)+".:443", "/"); code != 403 {
+		t.Fatalf("long enforce host = %d, want 403", code)
+	}
 	if code := run("shop.example.test", "/"); code != 403 {
 		t.Fatalf("enforce host / = %d, want 403", code)
 	}
@@ -76,7 +81,7 @@ func TestRenderMultiSiteAppliesDefaultExceptionsOnlyToFallbackHosts(t *testing.T
 		t.Fatalf("coraza.NewWAF: %v", err)
 	}
 	run := func(host, uri string) int {
-		tx := waf.NewTransaction()
+		tx := waf.NewTransactionWithID("private-probe")
 		defer func() { _ = tx.Close() }()
 		tx.ProcessConnection("198.51.100.1", 1234, "127.0.0.1", 80)
 		tx.ProcessURI(uri, "GET", "HTTP/1.1")
@@ -120,7 +125,7 @@ func TestRenderMultiSiteAllowsRESTMethodsAndBlocksUnsupported(t *testing.T) {
 	}
 
 	run := func(method, uri, body string) int {
-		tx := waf.NewTransaction()
+		tx := waf.NewTransactionWithID("private-probe")
 		defer func() { _ = tx.Close() }()
 		tx.ProcessConnection("198.51.100.1", 1234, "127.0.0.1", 80)
 		tx.ProcessURI(uri, method, "HTTP/1.1")
@@ -193,7 +198,7 @@ func TestRenderMultiSiteDetectionParanoiaMatchesHostLevel(t *testing.T) {
 		t.Fatalf("coraza.NewWAF: %v", err)
 	}
 	run := func(host string) (int, map[int]bool) {
-		tx := waf.NewTransaction()
+		tx := waf.NewTransactionWithID("private-probe")
 		defer func() { _ = tx.Close() }()
 		tx.ProcessConnection("198.51.100.1", 1234, "127.0.0.1", 80)
 		tx.ProcessURI("/", "GET", "HTTP/1.1")
@@ -253,7 +258,7 @@ func TestRenderMultiSiteTagAndJSONPrefixExceptions(t *testing.T) {
 		t.Fatalf("coraza.NewWAF: %v", err)
 	}
 	run := func(method, uri, body string) int {
-		tx := waf.NewTransaction()
+		tx := waf.NewTransactionWithID("private-probe")
 		defer func() { _ = tx.Close() }()
 		tx.ProcessConnection("198.51.100.1", 1234, "127.0.0.1", 80)
 		tx.ProcessURI(uri, method, "HTTP/1.1")
@@ -311,7 +316,7 @@ func TestRenderMultiSiteScalesRequestBodyLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderMultiSite: %v", err)
 	}
-	if !strings.Contains(string(rendered), "SecRequestBodyLimit 4194304") {
-		t.Fatalf("expected SecRequestBodyLimit 4194304 in rendered rules")
+	if !strings.Contains(string(rendered), "SecRequestBodyLimit 4194305\n") || !strings.Contains(string(rendered), "SecRequestBodyLimitAction Reject") {
+		t.Fatal("expected rejection at the first byte over 4 MiB")
 	}
 }

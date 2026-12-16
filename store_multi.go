@@ -7,8 +7,28 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"time"
 )
+
+// ValidNativeHost accepts literal NPM hostnames, with a separate size limit
+// for each DNS label and for the full name without its final dot.
+func ValidNativeHost(name string) bool {
+	if len(name) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(name, ".") {
+		if len(label) > 63 || !sitePattern.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+// Keep existing short, non-DNS site identifiers restorable.
+func validMultiSiteID(id string) bool {
+	return sitePattern.MatchString(id) || ValidNativeHost(id)
+}
 
 // loadStoreFlexible opens a multi-site native store, initializing any newly
 // discovered site IDs in detect-only mode while preserving all previously
@@ -41,11 +61,11 @@ func loadStoreFlexible(statePath string, ids []string, compile func(Policy) (eng
 	now := time.Now().UTC()
 	changed := initialize
 	for _, id := range ids {
-		if !sitePattern.MatchString(id) {
-			continue
+		if !validMultiSiteID(id) {
+			return nil, errors.New("invalid multi-site identifier")
 		}
 		if len(document.Sites) >= maxSites && document.Sites[id] == nil {
-			continue
+			return nil, errors.New("multi-site policy exceeds 256 sites")
 		}
 		if _, exists := document.Sites[id]; !exists {
 			p := Policy{SchemaVersion: 2, Mode: "detect-only"}.normalized()
@@ -59,7 +79,7 @@ func loadStoreFlexible(statePath string, ids []string, compile func(Policy) (eng
 
 	revisions := make(map[string]Revision, len(document.Sites))
 	for id, history := range document.Sites {
-		if !sitePattern.MatchString(id) || len(history) == 0 || len(history) > maxHistory {
+		if !validMultiSiteID(id) || len(history) == 0 || len(history) > maxHistory {
 			return nil, fmt.Errorf("invalid policy history for %s", id)
 		}
 		for i := range history {
@@ -108,13 +128,16 @@ func (s *Store) SyncSitesAdded(ids []string) ([]string, error) {
 	s.mu.RLock()
 	currentCount := len(s.sites)
 	for _, id := range ids {
-		if !sitePattern.MatchString(id) {
-			continue
+		if !validMultiSiteID(id) {
+			s.mu.RUnlock()
+			return nil, errors.New("invalid multi-site identifier")
 		}
-		if _, exists := s.sites[id]; !exists && currentCount+len(newIDs) < maxSites {
-			if !slices.Contains(newIDs, id) {
-				newIDs = append(newIDs, id)
+		if _, exists := s.sites[id]; !exists && !slices.Contains(newIDs, id) {
+			if currentCount+len(newIDs) >= maxSites {
+				s.mu.RUnlock()
+				return nil, errors.New("multi-site policy exceeds 256 sites")
 			}
+			newIDs = append(newIDs, id)
 		}
 	}
 	s.mu.RUnlock()

@@ -10,7 +10,7 @@ The [DevHelper UI](http://127.0.0.1:8787/) runs through native Gate. The [Gate p
 | `localhost:8091/__gate_fixture` | Static Nginx fixture. Synthetic requests end here |
 | `[::1]:9093` | Management, rule events and live traffic for site `development` |
 
-The HTTP allowlist is the intersection of exact Nginx vhost names and Windows hosts-file entries mapped to loopback. Each route has a fixed local upstream. The profile groups these entry points under one development policy. Start in detect-only. The existing stack ports 80 and 443 remain available directly, as does the DevHelper backend on loopback port 18789. The native adapter's body cap is 1 MiB. A development site's own HTTP-to-HTTPS redirect can lead to its ordinary HTTPS entry point.
+The HTTP allowlist is the intersection of exact Nginx vhost names and Windows hosts-file entries mapped to loopback. Each route has a fixed local upstream. The profile groups these entry points under one development policy. Start in detect-only. The existing stack ports 80 and 443 remain available directly, as does the DevHelper backend on loopback port 18789. The native adapter's default body cap is 1 MiB. A development site's own HTTP-to-HTTPS redirect can lead to its ordinary HTTPS entry point.
 
 ## Start on Windows with Docker Desktop
 

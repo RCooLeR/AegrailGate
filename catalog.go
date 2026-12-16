@@ -184,6 +184,9 @@ func ruleCatalog(p Policy, demo, native bool) []RuleInfo {
 			RuleInfo{ID: 1190003, Category: "Native traffic controls", Description: "Check admission with the local traffic guard", Status: "internal", Source: "AegrailGate"},
 			RuleInfo{ID: 1190004, Category: "Native traffic controls", Description: "Reject requests when the local traffic guard is unavailable", Status: "internal", Source: "AegrailGate"},
 			RuleInfo{ID: 1190005, Category: "Native traffic controls", Description: "Report the trusted backend status to the local traffic guard", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1190007, Category: "Native request guards", Description: "Reject declared bodies over the site or route limit", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1190011, Category: "Native request guards", Description: "Reject disabled or repeated NPM upgrades", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1190012, Category: "Native request guards", Description: "Reject unsupported NPM upgrade protocols", Status: "internal", Source: "AegrailGate"},
 		)
 	}
 	if demo {

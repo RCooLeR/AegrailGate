@@ -158,16 +158,40 @@ func TestAdminAuthenticationAndOrigin(t *testing.T) {
 }
 
 func TestConfigRejectsPublicAdminAndDynamicUpstream(t *testing.T) {
-	for _, addr := range []string{"0.0.0.0:9090", ":9090", "8.8.8.8:9090", "localhost:9090"} {
+	for _, addr := range []string{"0.0.0.0:9090", ":9090", "8.8.8.8:9090", "localhost:9090", "10.0.0.1:9090", "[fd00::1]:9090"} {
 		c := testConfig()
 		c.AdminListen = addr
+		c.AdminOrigin = "https://admin.example.test"
 		if c.Validate() == nil {
-			t.Fatalf("accepted %s", addr)
+			t.Errorf("accepted %s", addr)
 		}
 	}
 	c := testConfig()
 	c.Sites[0].Upstream = "http://user:password@localhost"
 	if c.Validate() == nil {
 		t.Fatal("accepted credentialed upstream")
+	}
+}
+
+func TestManagementAndFeedTransports(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Config)
+		valid  bool
+	}{
+		{"loopback tunnel", func(c *Config) { c.AdminOrigin = "http://[::1]:9090" }, true},
+		{"TLS proxy", func(c *Config) { c.AdminListen = "[::1]:9090"; c.AdminOrigin = "https://admin.example.test" }, true},
+		{"remote HTTP origin", func(c *Config) { c.AdminOrigin = "http://admin.example.test" }, false},
+		{"remote clients", func(c *Config) { c.AdminClients = []string{"192.168.1.0/24"} }, false},
+		{"HTTP feed", func(c *Config) { c.IPFeedURL = "http://feed.example.test/policy" }, false},
+		{"HTTPS feed", func(c *Config) { c.IPFeedURL = "https://feed.example.test/policy" }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testConfig()
+			tc.change(&c)
+			if err := c.Validate(); (err == nil) != tc.valid {
+				t.Fatalf("Validate = %v, want valid=%t", err, tc.valid)
+			}
+		})
 	}
 }

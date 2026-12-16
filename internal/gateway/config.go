@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	gate "github.com/RCooLeR/AegrailGate"
 )
 
 // Config is the strict startup-only routing and listener configuration.
@@ -55,7 +57,29 @@ func Load(path string) (Config, error) {
 	return c, c.Validate()
 }
 
-// Validate rejects ambiguous routes, credentialed upstreams and public admin binds.
+// ValidateAdminListen confines the plaintext admin server to an explicit loopback IP.
+func ValidateAdminListen(addr string) error {
+	ap, err := netip.ParseAddrPort(addr)
+	if err != nil || !ap.Addr().IsLoopback() || ap.Addr().Zone() != "" || ap.Port() == 0 {
+		return errors.New("admin listener requires a loopback IP and port")
+	}
+	return nil
+}
+
+// ValidateAdminOrigin permits TLS termination or a local operator tunnel.
+func ValidateAdminOrigin(origin string) error {
+	u, err := url.Parse(origin)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || strings.ContainsAny(origin, "?#") {
+		return errors.New("invalid admin_origin")
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	if u.Scheme != "https" && !(u.Scheme == "http" && err == nil && ip.IsLoopback() && ip.Zone() == "") {
+		return errors.New("admin_origin requires HTTPS or an HTTP loopback IP")
+	}
+	return nil
+}
+
+// Validate rejects ambiguous routes, credentialed upstreams and unsafe admin binds.
 func (c Config) Validate() error {
 	if c.StatePath == "" || len(c.Sites) == 0 {
 		return errors.New("state_path and sites are required")
@@ -64,22 +88,21 @@ func (c Config) Validate() error {
 		return errors.New("event_sink_path must be an absolute path")
 	}
 	if c.IPFeedURL != "" {
-		u, err := url.Parse(c.IPFeedURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return errors.New("ip_feed_url must be an absolute http or https URL")
+		if err := gate.ValidateIPFeedURL(c.IPFeedURL); err != nil {
+			return err
 		}
 	}
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		return errors.New("invalid listen address")
 	}
-	host, _, err := net.SplitHostPort(c.AdminListen)
-	ip, ipErr := netip.ParseAddr(host)
-	if err != nil || ipErr != nil || (!ip.IsPrivate() && !ip.IsLoopback()) || ip.IsUnspecified() || c.Listen == c.AdminListen {
-		return errors.New("admin_listen must be a distinct explicit private or loopback IP")
+	if err := ValidateAdminListen(c.AdminListen); err != nil {
+		return err
 	}
-	u, err := url.Parse(c.AdminOrigin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return errors.New("invalid admin_origin")
+	if c.Listen == c.AdminListen {
+		return errors.New("admin_listen must be distinct from listen")
+	}
+	if err := ValidateAdminOrigin(c.AdminOrigin); err != nil {
+		return err
 	}
 	for _, prefix := range c.TrustedProxies {
 		if _, err := netip.ParsePrefix(prefix); err != nil {
@@ -88,8 +111,8 @@ func (c Config) Validate() error {
 	}
 	for _, raw := range c.AdminClients {
 		prefix, err := netip.ParsePrefix(raw)
-		if err != nil || (!prefix.Addr().IsPrivate() && !prefix.Addr().IsLoopback()) || prefix.Bits() < 8 {
-			return errors.New("admin_clients require explicit private or loopback prefixes")
+		if err != nil || !prefix.Masked().Addr().IsLoopback() {
+			return errors.New("admin_clients require loopback prefixes")
 		}
 	}
 	hosts, ids := map[string]bool{}, map[string]bool{}

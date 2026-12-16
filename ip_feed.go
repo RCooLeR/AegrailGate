@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -21,7 +22,7 @@ const (
 	maxIPFeedBytes   = 256 << 10
 )
 
-// IPFeedConfig configures an opt-in signed IP policy feed pulled from an
+// IPFeedConfig configures an opt-in HTTPS policy feed pulled from an
 // external source (such as Aegrail Hub). AegrailGate remains fully standalone
 // when no feed is configured, and fails safe (retaining the last valid set) if
 // the remote feed is unreachable or fails signature verification.
@@ -41,19 +42,30 @@ type IPFeedPayload struct {
 	AllowIPs    []string `json:"allow_ips"`
 }
 
-// SyncIPFeedOnce fetches, verifies, and applies a signed IP policy feed snapshot
+// ValidateIPFeedURL checks the transport before any feed credentials are used.
+func ValidateIPFeedURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.Contains(raw, "#") {
+		return errors.New("IP feed requires an absolute HTTPS URL without userinfo or fragment")
+	}
+	return nil
+}
+
+// SyncIPFeedOnce fetches, verifies, and applies an IP policy feed snapshot
 // into runtime memory without mutating persisted policy revisions.
 func (s *Store) SyncIPFeedOnce(ctx context.Context, cfg IPFeedConfig) error {
-	if strings.TrimSpace(cfg.URL) == "" {
-		return errors.New("ip feed url is required")
+	if err := ValidateIPFeedURL(cfg.URL); err != nil {
+		return err
 	}
-	client := cfg.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+	// Preserve the caller's TLS transport without changing their redirect policy.
+	client := http.Client{Timeout: 10 * time.Second}
+	if cfg.HTTPClient != nil {
+		client = *cfg.HTTPClient
 	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.URL, nil)
 	if err != nil {
-		return err
+		return errors.New("cannot create IP feed request")
 	}
 	req.Header.Set("Accept", "application/json")
 	if strings.TrimSpace(cfg.BearerToken) != "" {
@@ -61,7 +73,11 @@ func (s *Store) SyncIPFeedOnce(ctx context.Context, cfg IPFeedConfig) error {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// net/http errors can include the full feed URL.
+		return errors.New("IP feed request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

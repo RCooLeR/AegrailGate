@@ -70,14 +70,14 @@ SecAuditLogParts AKZ
 SecAuditLog /tmp/aegrail-nginx-traffic.sock
 SecDebugLogLevel 0
 SecArgumentsLimit %d
-SecRequestBodyAccess On
-SecRequestBodyLimit 1048576
-SecRequestBodyInMemoryLimit 1048576
-SecRequestBodyLimitAction Reject
+%s
 SecResponseBodyAccess Off
 SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:415,nolog,auditlog"
 SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS:Trailer "@rx .+" "id:1190002,phase:1,t:none,deny,status:415,nolog,auditlog"
-`, gate.CRSArgumentsLimit)
+`, gate.CRSArgumentsLimit, bodyDirectives(BodyCeiling(p.Protection)))
+	fmt.Fprintf(&config, "SecAction \"id:1190006,phase:1,pass,nolog,setvar:'tx.aegrail_site=0',%s\"\n", bodyActions(p.Protection.SiteBodyLimit()))
+	renderBodyRoutes(&config, p.Protection, 0, 1190100)
+	config.WriteString(declaredBodyGuard)
 	modeAction := "pass"
 	if p.Mode == "enforce" {
 		modeAction = "deny,status:403"

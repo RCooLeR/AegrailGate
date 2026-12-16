@@ -43,11 +43,21 @@ To run the disposable smoke sequence, use the demo's initial detect-only policy 
 
 ### Scoring and traffic controls
 
-The native worker evaluates the applicable inbound CRS rules through **detection PL4**. In enforce, the policy's **CRS sensitivity** chooses the blocking paranoia level, which defaults to PL1. Higher-level matches can appear in Rule events without contributing to the PL1 block score. Detect-only retains matches and allows detector and traffic-control hits through. Request parsing guards, the 1 MiB request limit, and local guard availability still apply in detect-only. Response bodies are outside inspection.
+The native worker evaluates the applicable inbound CRS rules through **detection PL4**. In enforce, the policy's **CRS sensitivity** chooses the blocking paranoia level, which defaults to PL1. Higher-level matches can appear in Rule events without contributing to the PL1 block score. Detect-only retains matches and allows ordinary detector and traffic-control hits through. Request parsing guards, body limits and local guard availability still apply in detect-only. Response bodies are outside inspection.
+
+Both native adapters enforce `protection.max_body_bytes` (default 1 MiB) and the first matching `route_body_limits` override, up to 16 MiB. Routes match the decoded, normalized path without the query. Prefix matches stop at segment boundaries. A declared or streamed body over the selected limit returns 413. Set an explicit route limit for larger uploads. The dedicated worker sets its Nginx ceiling to the largest permitted body. An independently configured Nginx limit can still reject smaller uploads.
 
 To see the difference using a benign fixture, send `X-Format: Hello!` on a clean GET. The stricter header character detector `920274` can appear in the event list while the request returns 200 in enforce at PL1. Raising the blocking level to PL4 lets that match contribute to a 403. Restore the preceding policy after the comparison. Exact exceptions apply to one eligible rule, one method and one literal path. The request query does not change the scope of an exact exception.
 
 Static IP/CIDR blocks and WordPress probes return 403 in enforce. The helper applies the existing Gate request and 404 limits, crawler classification, failed-login thresholds, reset limits, allowlists and temporary lockouts. Counters and temporary locks survive a confirmed Nginx worker reload and clear when the helper restarts. The private traffic view uses request IDs and bounded, sanitized metadata to correlate matches. The helper uses the peer address supplied by Nginx.
+
+### Native Nginx Proxy Manager
+
+The `serve-npm` helper requires a loopback `-admin-listen` address (default `127.0.0.1:9090`), including when set through `AEGRAIL_GATE_ADMIN_LISTEN`. Use the [operator tunnel or a local TLS proxy](gateway.md) for remote administration. IP feeds require the final HTTPS endpoint.
+
+NPM discovers literal hostnames up to 253 characters with labels up to 63 characters. Check the new site's policy after discovery. New sites start in detect-only. Unlisted hosts use `default`. In the native NPM adapter, upgrades return 415 unless the selected policy permits WebSockets with `allow_websockets` and the request has one `Upgrade: websocket` value. The dedicated native proxy continues to reject upgrades.
+
+In both detect-only and enforce, NPM returns 503 on guard overload, invalid replies or unavailable IPC. If a worker loses backend feedback it stops admitting protected requests. The helper requests a graceful Nginx reload and limits recovery attempts to one per five seconds. If the reload fails, correct the Nginx error and replace the affected workers. Explicitly bypassed hosts skip Gate admission.
 
 ## Supported deployment
 

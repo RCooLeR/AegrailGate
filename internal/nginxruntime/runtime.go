@@ -78,7 +78,7 @@ func (m *Runtime) stage(rev gate.Revision) (*generation, error) {
 	var nonce [16]byte
 	rand.Read(nonce[:])
 	g := &generation{dir: dir, revision: rev.Version, challenge: fmt.Sprintf("%x", nonce)}
-	worker := fmt.Sprintf("coraza on;\ncoraza_rules_file %s/rules.conf;\nadd_header X-Request-ID $request_id always;\nadd_header X-Aegrail-Origin-Status $upstream_status always;\n", dir)
+	worker := fmt.Sprintf("client_max_body_size %d;\ncoraza on;\ncoraza_rules_file %s/rules.conf;\nadd_header X-Request-ID $request_id always;\nadd_header X-Aegrail-Origin-Status $upstream_status always;\n", nginxpolicy.BodyCeiling(rev.Policy.Protection), dir)
 	if m.LocalAdmin || m.Demo {
 		worker += fmt.Sprintf("add_header X-Aegrail-Revision %d always;\n", rev.Version)
 	}

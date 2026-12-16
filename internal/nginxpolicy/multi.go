@@ -12,6 +12,14 @@ import (
 	coreruleset "github.com/corazawaf/coraza-coreruleset/crs/v4"
 )
 
+func siteAdmissionActions(p *gate.Protection, site int) string {
+	upgrades := 0
+	if p != nil && p.AllowWebSockets {
+		upgrades = 1
+	}
+	return fmt.Sprintf("setvar:'tx.aegrail_site=%d',setvar:'tx.aegrail_websockets=%d',%s", site, upgrades, bodyActions(p.SiteBodyLimit()))
+}
+
 // RenderMultiSite compiles all site policies into a SINGLE shared Coraza/CRS
 // ruleset dispatched dynamically in phase:1 by REQUEST_HEADERS:Host. This keeps
 // Nginx memory flat (~50-100 MB) and reloads fast (<1s) across dozens or
@@ -45,27 +53,14 @@ func RenderMultiSite(policies map[string]gate.Policy, bundlePath string, demo bo
 	}
 	slices.Sort(siteIDs)
 
-	maxBody := int64(1 << 20)
+	def := policies["default"]
+	maxBody := BodyCeiling(def.Protection)
 	for _, p := range policies {
-		if p.Protection == nil {
-			continue
-		}
-		if p.Protection.MaxBodyBytes > maxBody {
-			maxBody = p.Protection.MaxBodyBytes
-		}
-		for _, rb := range p.Protection.RouteBodyLimits {
-			if rb.MaxBodyBytes > maxBody {
-				maxBody = rb.MaxBodyBytes
-			}
-		}
+		maxBody = max(maxBody, BodyCeiling(p.Protection))
 	}
 
 	var config strings.Builder
 	fmt.Fprintf(&config, "Include %q\n", path.Join(bundlePath, "@coraza.conf-recommended"))
-	// Use ProcessPartial for request bodies in NPM multi-site mode so legitimate
-	// large uploads (e.g. 128m media/e-commerce uploads) are never blocked while
-	// still inspecting headers, queries, and up to maxBody (default 1 MiB, scaled
-	// up when sites configure Protection.MaxBodyBytes) of request bodies.
 	fmt.Fprintf(&config, `SecRuleEngine On
 SecAuditEngine On
 SecAuditLogType Aegrail
@@ -73,55 +68,45 @@ SecAuditLogParts ABKZ
 SecAuditLog /tmp/aegrail-nginx-traffic.sock
 SecDebugLogLevel 0
 SecArgumentsLimit %d
-SecRequestBodyAccess On
-SecRequestBodyLimit %d
-SecRequestBodyInMemoryLimit 1048576
-SecRequestBodyLimitAction ProcessPartial
+%s
 SecResponseBodyAccess Off
 SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:415,nolog,auditlog"
-`, gate.CRSArgumentsLimit, maxBody)
+`, gate.CRSArgumentsLimit, bodyDirectives(maxBody))
 
 	fmt.Fprintf(&config, "Include %q\n", path.Join(bundlePath, "@crs-setup.conf.example"))
 
 	// Default baseline for unknown/unlisted hosts (or the "default" site policy).
-	defaultMode := "detect-only"
-	defaultPL := 1
-	if def, ok := policies["default"]; ok {
-		defaultMode = def.Mode
-		if def.ParanoiaLevel > 0 {
-			defaultPL = def.ParanoiaLevel
-		}
+	if def.Mode == "" {
+		def.Mode = "detect-only"
 	}
-	if defaultMode == "bypass" {
-		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=bypass',setvar:'tx.aegrail_host_matched=0',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d',%s\"\n", defaultPL, defaultPL, gate.CRSBaselineInitActions())
-	} else {
-		fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=%s',setvar:'tx.aegrail_host_matched=0',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d',%s\"\n", defaultMode, defaultPL, defaultPL, gate.CRSBaselineInitActions())
-	}
+	defaultPL := max(1, def.ParanoiaLevel)
+	fmt.Fprintf(&config, "SecAction \"id:1100000,phase:1,pass,nolog,setvar:'tx.aegrail_mode=%s',%s,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d',%s\"\n", def.Mode, siteAdmissionActions(def.Protection, 0), defaultPL, defaultPL, gate.CRSBaselineInitActions())
 
 	// Dynamic per-Host phase:1 dispatch rules (IDs 1300000+ never collide with CRS or Gate core IDs).
 	nextID := 1300000
-	for _, id := range siteIDs {
+	for index, id := range siteIDs {
 		if id == "default" {
 			continue
 		}
 		p := policies[id]
-		hostPattern := fmt.Sprintf("^(?i)%s(?::[0-9]+)?$", regexp.QuoteMeta(id))
+		hostPattern := fmt.Sprintf("^(?i)%s[.]?(?::[0-9]+)?$", regexp.QuoteMeta(id))
 		pl := max(1, p.ParanoiaLevel)
 
 		if p.Mode == "bypass" {
-			fmt.Fprintf(&config, "SecRule REQUEST_HEADERS:Host \"@rx %s\" \"id:%d,phase:1,pass,t:none,nolog,ctl:ruleEngine=Off,setvar:'tx.aegrail_mode=bypass',setvar:'tx.aegrail_host_matched=1'\"\n", hostPattern, nextID)
+			fmt.Fprintf(&config, "SecRule REQUEST_HEADERS:Host \"@rx %s\" \"id:%d,phase:1,pass,t:none,nolog,ctl:ruleEngine=Off,setvar:'tx.aegrail_mode=bypass'\"\n", hostPattern, nextID)
 			nextID++
 			continue
 		}
 
 		// Set mode, paranoia level, and per-host disabled rules in one Host match.
 		var actions strings.Builder
-		fmt.Fprintf(&actions, "id:%d,phase:1,pass,t:none,nolog,setvar:'tx.aegrail_mode=%s',setvar:'tx.aegrail_host_matched=1',setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d'", nextID, p.Mode, pl, pl)
+		fmt.Fprintf(&actions, "id:%d,phase:1,pass,t:none,nolog,setvar:'tx.aegrail_mode=%s',%s,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d'", nextID, p.Mode, siteAdmissionActions(p.Protection, index+1), pl, pl)
 		nextID++
 		for _, rid := range p.DisabledRules {
 			fmt.Fprintf(&actions, ",ctl:ruleRemoveById=%d", rid)
 		}
 		fmt.Fprintf(&config, "SecRule REQUEST_HEADERS:Host \"@rx %s\" \"%s\"\n", hostPattern, actions.String())
+		nextID = renderBodyRoutes(&config, p.Protection, index+1, nextID)
 
 		// Per-host exceptions (chained Host + Method + URI).
 		for _, ex := range p.Exceptions {
@@ -142,7 +127,8 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 	}
 
 	// Apply fallback ("default") site disabled rules and exceptions only when no named host matched.
-	if def, ok := policies["default"]; ok && def.Mode != "bypass" {
+	if def.Mode != "bypass" {
+		nextID = renderBodyRoutes(&config, def.Protection, 0, nextID)
 		if len(def.DisabledRules) > 0 {
 			var actions strings.Builder
 			fmt.Fprintf(&actions, "id:%d,phase:1,pass,t:none,nolog", nextID)
@@ -150,7 +136,7 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 			for _, rid := range def.DisabledRules {
 				fmt.Fprintf(&actions, ",ctl:ruleRemoveById=%d", rid)
 			}
-			fmt.Fprintf(&config, "SecRule TX:aegrail_host_matched \"@eq 0\" \"%s\"\n", actions.String())
+			fmt.Fprintf(&config, "SecRule TX:aegrail_site \"@eq 0\" \"%s\"\n", actions.String())
 		}
 		for _, ex := range def.Exceptions {
 			uriPattern := fmt.Sprintf("^%s(?:[?].*)?$", regexp.QuoteMeta(ex.Route))
@@ -162,7 +148,7 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 				}
 			}
 			ctl := gate.FormatCorazaExceptionCTL(ex)
-			fmt.Fprintf(&config, "SecRule TX:aegrail_host_matched \"@eq 0\" \"id:%d,phase:1,pass,t:none,nolog,chain\"\n", nextID)
+			fmt.Fprintf(&config, "SecRule TX:aegrail_site \"@eq 0\" \"id:%d,phase:1,pass,t:none,nolog,chain\"\n", nextID)
 			nextID++
 			fmt.Fprintf(&config, "    SecRule REQUEST_METHOD \"@streq %s\" \"t:none,chain\"\n", ex.Method)
 			fmt.Fprintf(&config, "        SecRule REQUEST_URI_RAW \"@rx %s\" \"t:none,%s\"\n", uriPattern, ctl)
@@ -171,11 +157,17 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 
 	// If the default site is bypass and no specific host matched, turn off rule engine.
 	config.WriteString("SecRule TX:aegrail_mode \"@streq bypass\" \"id:1190010,phase:1,pass,t:none,nolog,ctl:ruleEngine=Off\"\n")
+	config.WriteString(declaredBodyGuard)
+	// Only an opted-in host can admit a single WebSocket upgrade.
+	config.WriteString(`SecRule &REQUEST_HEADERS:Upgrade "@gt %{tx.aegrail_websockets}" "id:1190011,phase:1,t:none,deny,status:415,nolog,auditlog"
+SecRule REQUEST_HEADERS:Upgrade "!@rx (?i)^websocket$" "id:1190012,phase:1,t:none,deny,status:415,nolog,auditlog"
+`)
 
-	// Multi-site traffic guard (@aegrailBefore multi / @aegrailAfter multi).
-	// In NPM multi-site mode, guard failures log rule 1200007 without killing unrelated hosts
-	// if the helper is restarting; enforce mode blocks rule verdicts 1200001-1200006.
+	// Guard availability is required in both modes. Only ordinary traffic
+	// verdicts are advisory in detect-only.
 	config.WriteString("SecRule UNIQUE_ID \"@aegrailBefore multi\" \"id:1190003,phase:1,t:none,pass,nolog,noauditlog\"\n")
+	config.WriteString("SecRule TX:aegrail_guard_rule \"@streq 1200007\" \"id:1200007,phase:1,t:none,deny,status:503,nolog,auditlog\"\n")
+	config.WriteString("SecRule TX:aegrail_guard_failure \"@streq 1\" \"id:1190004,phase:1,t:none,deny,status:503,nolog,auditlog\"\n")
 	for index, status := range []int{403, 429, 429, 429, 429, 403} {
 		id := 1200001 + index
 		// Enforce path: deny with status when tx.aegrail_mode == enforce.

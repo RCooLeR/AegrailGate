@@ -104,6 +104,7 @@ func TestNativeCatalogMatchesWorkerRules(t *testing.T) {
 		1100001: "internal", 1100002: "internal",
 		1190001: "internal", 1190002: "internal", 1190003: "internal",
 		1190004: "internal", 1190005: "internal",
+		1190007: "internal", 1190011: "internal", 1190012: "internal",
 	} {
 		if got := catalog[id].Status; got != want {
 			t.Errorf("rule %d has status %q, want %q", id, got, want)
