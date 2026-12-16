@@ -19,10 +19,36 @@ func BodyCeiling(p *gate.Protection) int64 {
 	return limit
 }
 
+// DefaultMultiSiteBodyLimit is the default per-site upload ceiling on shared
+// Nginx Proxy Manager edges (matching client_max_body_size 128m) when a site
+// policy does not specify an explicit max_body_bytes override.
+const DefaultMultiSiteBodyLimit int64 = 128 << 20
+
+func multiSiteBodyLimit(p *gate.Protection) int64 {
+	if p != nil && p.MaxBodyBytes > 0 {
+		return p.MaxBodyBytes
+	}
+	return DefaultMultiSiteBodyLimit
+}
+
+// MultiSiteBodyCeiling returns the highest body limit required across a site's
+// default and route overrides in multi-site NPM mode.
+func MultiSiteBodyCeiling(p *gate.Protection) int64 {
+	limit := multiSiteBodyLimit(p)
+	if p != nil {
+		for _, route := range p.RouteBodyLimits {
+			limit = max(limit, route.MaxBodyBytes)
+		}
+	}
+	return limit
+}
+
 // The pinned Coraza rejects at >=, so the rejection threshold is the first
 // disallowed byte. The per-transaction ctl applies even without Content-Length.
+// SecRequestBodyNoFilesLimit is emitted alongside SecRequestBodyLimit so raw
+// non-multipart uploads (e.g. application/octet-stream) share the same ceiling.
 func bodyDirectives(ceiling int64) string {
-	return fmt.Sprintf("SecRequestBodyAccess On\nSecRequestBodyLimit %d\nSecRequestBodyInMemoryLimit %d\nSecRequestBodyLimitAction Reject", ceiling+1, min(ceiling, 1<<20))
+	return fmt.Sprintf("SecRequestBodyAccess On\nSecRequestBodyLimit %d\nSecRequestBodyNoFilesLimit %d\nSecRequestBodyInMemoryLimit %d\nSecRequestBodyLimitAction Reject", ceiling+1, ceiling+1, min(ceiling, 1<<20))
 }
 
 func bodyActions(limit int64) string {

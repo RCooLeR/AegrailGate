@@ -177,6 +177,11 @@ func ruleCatalog(p Policy, demo, native bool) []RuleInfo {
 	for i := 1; i <= exceptionCount; i++ {
 		result = append(result, RuleInfo{ID: 1100000 + i, Category: "Exceptions", Description: "Scoped path and method detector exception", Status: "internal", Source: "AegrailGate"})
 	}
+	result = append(result,
+		RuleInfo{ID: 1190015, Category: "Configuration", Description: "Skip body parsing for opaque binary upload MIME types while preserving header and URI inspection", Status: "internal", Source: "AegrailGate"},
+		RuleInfo{ID: 1190016, Category: "Configuration", Description: "Use raw body processor for plain text, CSV, Markdown, NDJSON, and GraphQL payloads", Status: "internal", Source: "AegrailGate"},
+		RuleInfo{ID: 1190017, Category: "Configuration", Description: "Use JSON body processor for CSP report payloads", Status: "internal", Source: "AegrailGate"},
+	)
 	if native {
 		result = append(result,
 			RuleInfo{ID: 1190001, Category: "Native request guards", Description: "Reject CONNECT requests", Status: "internal", Source: "AegrailGate"},
@@ -185,7 +190,7 @@ func ruleCatalog(p Policy, demo, native bool) []RuleInfo {
 			RuleInfo{ID: 1190004, Category: "Native traffic controls", Description: "Reject requests when the local traffic guard is unavailable", Status: "internal", Source: "AegrailGate"},
 			RuleInfo{ID: 1190005, Category: "Native traffic controls", Description: "Report the trusted backend status to the local traffic guard", Status: "internal", Source: "AegrailGate"},
 			RuleInfo{ID: 1190007, Category: "Native request guards", Description: "Reject declared bodies over the site or route limit", Status: "internal", Source: "AegrailGate"},
-			RuleInfo{ID: 1190011, Category: "Native request guards", Description: "Reject disabled or repeated NPM upgrades", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1190011, Category: "Native request guards", Description: "Reject repeated Upgrade headers", Status: "internal", Source: "AegrailGate"},
 			RuleInfo{ID: 1190012, Category: "Native request guards", Description: "Reject unsupported NPM upgrade protocols", Status: "internal", Source: "AegrailGate"},
 		)
 	}

@@ -52,6 +52,11 @@ func TestProtectionDefaultsAndValidation(t *testing.T) {
 		func(p *Protection) { p.AllowIPs = []string{"not-an-ip"} }, func(p *Protection) { p.BlockIPs = []string{"192.0.2.1", "192.0.2.1/32"} },
 		func(p *Protection) { p.LoginPaths = []string{"/login?mode=one"} }, func(p *Protection) { p.ResetPaths = []string{"/reset", "/reset/"} },
 		func(p *Protection) { p.Ignore404 = []string{"/assets/*"} },
+		func(p *Protection) { p.MaxBodyBytes = -1 },
+		func(p *Protection) { p.MaxBodyBytes = maxConfigurableBodyBytes + 1 },
+		func(p *Protection) {
+			p.RouteBodyLimits = []RouteBodyLimit{{Route: "/api/v1/media/files", Match: "prefix", MaxBodyBytes: maxConfigurableBodyBytes + 1}}
+		},
 	} {
 		p := effectiveProtection(nil)
 		change(&p)
@@ -63,6 +68,8 @@ func TestProtectionDefaultsAndValidation(t *testing.T) {
 	p.AllowIPs = []string{"192.0.2.0/24", "2001:db8::/64"}
 	p.NotFoundPerMinute = 0
 	p.ResetAttempts = 0
+	p.MaxBodyBytes = 128 << 20
+	p.RouteBodyLimits = []RouteBodyLimit{{Route: "/api/v1/media/files", Match: "prefix", MaxBodyBytes: 512 << 20}}
 	if err := p.validate(); err != nil {
 		t.Fatal(err)
 	}

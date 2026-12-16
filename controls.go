@@ -119,7 +119,7 @@ func (p Protection) validate() error {
 		}
 	}
 	if p.MaxBodyBytes < 0 || p.MaxBodyBytes > maxConfigurableBodyBytes {
-		return errors.New("max_body_bytes must be between 0 (default 1 MiB) and 16777216")
+		return errors.New("max_body_bytes must be between 0 (default) and 536870912")
 	}
 	if len(p.RouteRates) > 16 {
 		return errors.New("at most 16 per-route rate overrides are allowed")
@@ -155,7 +155,7 @@ func (p Protection) validate() error {
 			return errors.New("route body match must be exact or prefix")
 		}
 		if rb.MaxBodyBytes < 1024 || rb.MaxBodyBytes > maxConfigurableBodyBytes {
-			return errors.New("route max_body_bytes must be between 1024 and 16777216")
+			return errors.New("route max_body_bytes must be between 1024 and 536870912")
 		}
 		dedupe := rb.Match + "|" + key
 		if seenRouteBody[dedupe] {
@@ -177,7 +177,7 @@ func (p Protection) validate() error {
 	return nil
 }
 
-const maxConfigurableBodyBytes int64 = 16 << 20
+const maxConfigurableBodyBytes int64 = 512 << 20
 
 const (
 	manualBlockRule    = 1200001

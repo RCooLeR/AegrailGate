@@ -15,14 +15,14 @@ import (
 // CRSArgumentsLimit raises Coraza's flattened argument cap above the 1000
 // default so structured JSON documents (such as CMS block payloads) are not
 // falsely rejected by rule 200005 while keeping argument-flood DoS bounded.
-const CRSArgumentsLimit = 4096
+const CRSArgumentsLimit = 8192
 
 const (
 	crsAllowedMethods = "|GET| |HEAD| |POST| |PUT| |PATCH| |DELETE| |OPTIONS|"
-	// Extra standard web, Git smart-HTTP, and binary upload MIME types appended
-	// via CRS 901610 alongside CRS's built-in JSON/XML/form allowlist (without
-	// disabling CRS 920420).
-	crsExtraContentTypes = "|text/plain| |text/csv| |application/csp-report| |application/octet-stream| |application/x-ndjson| |application/pdf| |application/x-git-upload-pack-request| |application/x-git-receive-pack-request| |image/png| |image/jpeg| |image/webp| |image/gif| |image/avif|"
+	// Extra standard web, Git smart-HTTP, media, archive, installer, RPC, and
+	// binary upload MIME types appended via CRS 901610 alongside CRS's built-in
+	// JSON/XML/form allowlist (without disabling CRS 920420).
+	crsExtraContentTypes = "|text/plain| |text/csv| |text/markdown| |text/calendar| |text/vcard| |application/csp-report| |application/graphql| |application/dns-message| |application/octet-stream| |application/x-ndjson| |application/pdf| |application/zip| |application/x-zip-compressed| |application/gzip| |application/x-gzip| |application/x-tar| |application/zstd| |application/x-7z-compressed| |application/vnd.rar| |application/vnd.android.package-archive| |application/wasm| |application/x-git-upload-pack-request| |application/x-git-receive-pack-request| |application/grpc| |application/protobuf| |application/x-protobuf| |application/cbor| |application/msgpack| |application/msword| |application/vnd.openxmlformats-officedocument.wordprocessingml.document| |application/vnd.openxmlformats-officedocument.spreadsheetml.sheet| |application/vnd.openxmlformats-officedocument.presentationml.presentation| |image/png| |image/jpeg| |image/webp| |image/gif| |image/avif| |image/bmp| |image/tiff| |image/heic| |image/heif| |image/x-icon| |image/vnd.microsoft.icon| |image/svg+xml| |video/mp4| |video/webm| |video/quicktime| |video/x-matroska| |video/ogg| |audio/mpeg| |audio/mp4| |audio/ogg| |audio/wav| |audio/webm| |audio/flac| |audio/aac| |font/woff| |font/woff2| |font/ttf| |font/otf|"
 )
 
 var (
@@ -36,6 +36,23 @@ var (
 func CRSBaselineInitActions() string {
 	return installedBaselineInitActions()
 }
+
+// CRSBaselinePreCRSDirectives returns phase-1 SecLang directives applied
+// before loading @owasp_crs/*.conf across all engines. They prevent CRS 901340
+// from forcing Coraza's URLENCODED body processor onto opaque binary uploads
+// (which splits random 0x26 bytes into thousands of fake ARGS_POST entries,
+// triggering HTTP 400 rule 200005 and UTF-8/null/CRLF false positives) and
+// route plain-text/CSV/NDJSON bodies to Coraza's RAW processor instead.
+// Headers, URI, query parameters, cookies, and Content-Length limits remain
+// fully inspected on every request.
+func CRSBaselinePreCRSDirectives() string {
+	return crsBaselinePreCRSDirectives
+}
+
+const crsBaselinePreCRSDirectives = `SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^(?:application/(?:octet-stream|pdf|zip|x-zip-compressed|gzip|x-gzip|x-tar|zstd|x-7z-compressed|vnd\.rar|vnd\.android\.package-archive|wasm|x-git-upload-pack-request|x-git-receive-pack-request|grpc|protobuf|x-protobuf|cbor|msgpack|msword|vnd\.openxmlformats-officedocument\.[a-z0-9.-]+|dns-message)|image/(?:png|jpeg|webp|gif|avif|bmp|tiff|heic|heif|x-icon|vnd\.microsoft\.icon)|video/[a-z0-9.+-]+|audio/[a-z0-9.+-]+|font/[a-z0-9.+-]+)(?:\s*;.*)?$" "id:1190015,phase:1,pass,t:none,nolog,noauditlog,ctl:requestBodyAccess=Off"
+SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^(?:text/(?:plain|csv|markdown|calendar|vcard)|application/(?:x-ndjson|graphql))(?:\s*;.*)?$" "id:1190016,phase:1,pass,t:none,nolog,noauditlog,ctl:requestBodyProcessor=RAW"
+SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^application/csp-report(?:\s*;.*)?$" "id:1190017,phase:1,pass,t:none,nolog,noauditlog,ctl:requestBodyProcessor=JSON"
+`
 
 // CRSBaselinePostDirectives returns post-CRS SecLang directives applied
 // immediately after loading @owasp_crs/*.conf across all engines.
@@ -116,17 +133,20 @@ type utf8RuleOverride struct {
 	transforms string
 }
 
-// crsWindowsRCERuleIDs lists OWASP CRS Windows-only command/PowerShell RCE
-// rules (platform-windows in REQUEST-932-APPLICATION-ATTACK-RCE.conf). All
-// AegrailGate / NPM workloads run on Linux; keeping these active causes heavy
-// false positives on ordinary English prose and Markdown (e.g. "; Desk",
-// "& Remote", "& Offline", "& diff/", "powershell") with no Linux security value.
-var crsWindowsRCERuleIDs = []int{932120, 932125, 932140, 932370, 932371, 932380}
+// crsBaselineRemovedRuleIDs lists OWASP CRS rules removed by AegrailGate's
+// Linux/UTF-8 baseline:
+//   - 932120, 932125, 932140, 932370, 932371, 932380: Windows-only cmd.exe /
+//     PowerShell / .cpl RCE rules (platform-windows) that cause heavy false
+//     positives on English prose and Markdown with no Linux security value.
+//   - 941310: Legacy Apache Tomcat/IE6 7-bit US-ASCII XSS rule (platform-tomcat)
+//     whose raw \x{bc}..\x{be} byte regex collides with UTF-8 Cyrillic "м"
+//     (D0 BC) and "о" (D0 BE), blocking ordinary Ukrainian text such as "км/год".
+var crsBaselineRemovedRuleIDs = []int{932120, 932125, 932140, 932370, 932371, 932380, 941310}
 
 // IsBaselineRemovedRule reports whether an OWASP CRS rule ID is removed by
 // AegrailGate's Linux-first baseline directives.
 func IsBaselineRemovedRule(id int) bool {
-	for _, rid := range crsWindowsRCERuleIDs {
+	for _, rid := range crsBaselineRemovedRuleIDs {
 		if rid == id {
 			return true
 		}
@@ -136,8 +156,9 @@ func IsBaselineRemovedRule(id int) bool {
 
 var installedBaselinePostDirectives = sync.OnceValue(func() string {
 	var b strings.Builder
-	// Remove Windows-only RCE rules (cmd.exe / PowerShell / .cpl) on Linux hosts.
-	b.WriteString("SecRuleRemoveById 932120 932125 932140 932370 932371 932380\n")
+	// Remove Windows-only RCE rules (cmd.exe / PowerShell / .cpl) and the
+	// legacy Tomcat/IE6 US-ASCII raw-byte rule (941310) that collides with UTF-8 Cyrillic.
+	b.WriteString("SecRuleRemoveById 932120 932125 932140 932370 932371 932380 941310\n")
 
 	// Coraza flattens JSON object keys with a leading "json." dot-prefix (e.g.
 	// json.secrets.api_key), which falsely matches dotfiles such as ".secrets" or

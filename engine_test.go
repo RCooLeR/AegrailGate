@@ -86,7 +86,7 @@ func TestBodyAndProtocolFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"large", "deadline", "coding", "upgrade"} {
+	for _, kind := range []string{"large", "deadline", "coding", "upgrade", "dup-upgrade"} {
 		r := httptest.NewRequest("POST", "/", strings.NewReader("hello"))
 		w := httptest.NewRecorder()
 		want := 503
@@ -98,13 +98,26 @@ func TestBodyAndProtocolFailClosed(t *testing.T) {
 			r.Header.Set("Content-Encoding", "gzip")
 			want = 415
 		case "upgrade":
-			r.Header.Set("Upgrade", "websocket")
+			r.Header.Set("Upgrade", "h2c")
+			want = 415
+		case "dup-upgrade":
+			r.Header.Add("Upgrade", "websocket")
+			r.Header.Add("Upgrade", "websocket")
 			want = 415
 		}
 		e.serve("one", http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("unsafe request forwarded") }), w, r, func(Event) {})
 		if w.Code != want {
 			t.Errorf("%s status=%d", kind, w.Code)
 		}
+	}
+	// A single standard RFC 6455 WebSocket upgrade is permitted by default.
+	wsReq := httptest.NewRequest("GET", "/ws", nil)
+	wsReq.Header.Set("Upgrade", "websocket")
+	wsRec := httptest.NewRecorder()
+	wsForwarded := false
+	e.serve("one", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { wsForwarded = true; w.WriteHeader(200) }), wsRec, wsReq, func(Event) {})
+	if wsRec.Code != 200 || !wsForwarded {
+		t.Errorf("single websocket upgrade status=%d forwarded=%v, want 200 true", wsRec.Code, wsForwarded)
 	}
 }
 

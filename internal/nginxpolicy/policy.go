@@ -78,6 +78,7 @@ SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS
 	fmt.Fprintf(&config, "SecAction \"id:1190006,phase:1,pass,nolog,setvar:'tx.aegrail_site=0',%s\"\n", bodyActions(p.Protection.SiteBodyLimit()))
 	renderBodyRoutes(&config, p.Protection, 0, 1190100)
 	config.WriteString(declaredBodyGuard)
+	config.WriteString(gate.CRSBaselinePreCRSDirectives())
 	modeAction := "pass"
 	if p.Mode == "enforce" {
 		modeAction = "deny,status:403"

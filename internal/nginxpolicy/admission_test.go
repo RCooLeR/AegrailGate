@@ -11,10 +11,11 @@ import (
 )
 
 type nativeRequest struct {
-	host, path, id string
-	upgrade        []string
-	length, body   int
-	guardRule      int
+	host, path, id, contentType string
+	upgrade                     []string
+	length, body                int
+	rawBody                     []byte
+	guardRule                   int
 }
 
 func (r nativeRequest) status(t *testing.T, waf coraza.WAF) int {
@@ -26,7 +27,7 @@ func (r nativeRequest) status(t *testing.T, waf coraza.WAF) int {
 	defer tx.Close()
 	tx.ProcessConnection("192.0.2.1", 1234, "127.0.0.1", 80)
 	method := "GET"
-	if r.length > 0 || r.body > 0 {
+	if r.length > 0 || r.body > 0 || len(r.rawBody) > 0 {
 		method = "POST"
 	}
 	tx.ProcessURI(r.path, method, "HTTP/1.1")
@@ -42,25 +43,39 @@ func (r nativeRequest) status(t *testing.T, waf coraza.WAF) int {
 		tx.AddRequestHeader("Content-Length", strconv.Itoa(r.length))
 	}
 	if method == "POST" {
-		tx.AddRequestHeader("Content-Type", "application/octet-stream")
+		ct := r.contentType
+		if ct == "" {
+			ct = "text/plain"
+		}
+		tx.AddRequestHeader("Content-Type", ct)
 	}
 	if it := tx.ProcessRequestHeaders(); it != nil {
 		return it.Status
 	}
-	// Write in separate buffers so the limit must cover the complete body.
-	for _, n := range []int{r.body / 2, r.body - r.body/2} {
-		if n == 0 {
-			continue
-		}
-		it, written, err := tx.WriteRequestBody(bytes.Repeat([]byte{'a'}, n))
+	if len(r.rawBody) > 0 {
+		it, _, err := tx.WriteRequestBody(r.rawBody)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if it != nil {
 			return it.Status
 		}
-		if written != n {
-			t.Errorf("accepted a partial body, wrote %d of %d bytes", written, n)
+	} else {
+		// Write in separate buffers so the limit must cover the complete body.
+		for _, n := range []int{r.body / 2, r.body - r.body/2} {
+			if n == 0 {
+				continue
+			}
+			it, written, err := tx.WriteRequestBody(bytes.Repeat([]byte{'a'}, n))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if it != nil {
+				return it.Status
+			}
+			if written != n {
+				t.Errorf("accepted a partial body, wrote %d of %d bytes", written, n)
+			}
 		}
 	}
 	it, err := tx.ProcessRequestBody()
@@ -97,10 +112,12 @@ func TestNativeBodyLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	other := gate.Policy{SchemaVersion: 2, Mode: "enforce", Protection: nativeProtection()}
+	other.Protection.MaxBodyBytes = 1 << 20
 	multi, err := RenderMultiSite(map[string]gate.Policy{
 		"default":    {SchemaVersion: 2, Mode: "detect-only"},
 		"small.test": p,
-		"other.test": {SchemaVersion: 2, Mode: "enforce"},
+		"other.test": other,
 	}, bundle, false)
 	if err != nil {
 		t.Fatal(err)
@@ -128,12 +145,26 @@ func TestNativeBodyLimits(t *testing.T) {
 					t.Errorf("%s declared %d streamed %d: got %d, want %d", tc.path, tc.length, tc.body, got, tc.want)
 				}
 			}
+			// Opaque binary upload (application/octet-stream) enforces declared
+			// Content-Length via 1190007 and never trips URLENCODED 200005/UTF-8
+			// errors on binary bytes within the limit.
+			apkPayload := bytes.Repeat([]byte("PK\x03\x04\x00&a=b\r\n\xff\xfe"), 10000)
+			if got := (nativeRequest{host: "small.test", path: "/upload/file", contentType: "application/octet-stream", length: len(apkPayload), rawBody: apkPayload}).status(t, waf); got != 200 {
+				t.Errorf("binary octet-stream upload within limit: got %d, want 200", got)
+			}
+			if got := (nativeRequest{host: "small.test", path: "/", contentType: "application/octet-stream", length: 4097}).status(t, waf); got != 413 {
+				t.Errorf("binary octet-stream upload over declared limit: got %d, want 413", got)
+			}
 			if kind == "multi" {
-				for _, host := range []string{"other.test", "unlisted.test"} {
-					r := nativeRequest{host: host, path: "/upload/file", body: 1<<20 + 1}
-					if got := r.status(t, waf); got != 413 {
-						t.Errorf("%s inherited another site's upload limit, got %d", host, got)
-					}
+				if got := (nativeRequest{host: "other.test", path: "/upload/file", body: 1<<20 + 1}).status(t, waf); got != 413 {
+					t.Errorf("other.test inherited small.test's upload limit, got %d", got)
+				}
+				// Unlisted host inherits the 128 MiB NPM multi-site default.
+				if got := (nativeRequest{host: "unlisted.test", path: "/api/v1/media/files", contentType: "application/octet-stream", length: 28 << 20}).status(t, waf); got != 200 {
+					t.Errorf("unlisted.test 28 MiB APK upload under default 128 MiB NPM limit = %d, want 200", got)
+				}
+				if got := (nativeRequest{host: "unlisted.test", path: "/api/v1/media/files", contentType: "application/octet-stream", length: 128<<20 + 1}).status(t, waf); got != 413 {
+					t.Errorf("unlisted.test over 128 MiB NPM limit = %d, want 413", got)
 				}
 			}
 		})
@@ -164,8 +195,8 @@ func TestNPMAdmission(t *testing.T) {
 		want     int
 	}{
 		{"closed.test", "", nil, 200},
-		{"closed.test", "", []string{"websocket"}, 415},
-		{"unlisted.test", "", []string{"websocket"}, 415},
+		{"closed.test", "", []string{"websocket"}, 200},
+		{"unlisted.test", "", []string{"websocket"}, 200},
 		{longHost, "", []string{"WebSocket"}, 200},
 		{strings.ToUpper(longHost) + ".:443", "", []string{"websocket"}, 200},
 		{longHost, "", []string{"h2c"}, 415},
@@ -211,7 +242,8 @@ func TestNPMGuardDecisionsAndDefaultAdmission(t *testing.T) {
 		{nativeRequest{host: "other.test", path: "/", guardRule: 1200002}, 200},
 		{nativeRequest{host: "protected.test", path: "/", guardRule: 1200002}, 429},
 		{nativeRequest{host: "other.test", path: "/", upgrade: []string{"websocket"}}, 200},
-		{nativeRequest{host: "protected.test", path: "/", upgrade: []string{"websocket"}}, 415},
+		{nativeRequest{host: "protected.test", path: "/", upgrade: []string{"websocket"}}, 200},
+		{nativeRequest{host: "protected.test", path: "/", upgrade: []string{"h2c"}}, 415},
 		{nativeRequest{host: "other.test", path: "/file", body: 1025}, 413},
 		{nativeRequest{host: "protected.test", path: "/file", length: 1025, body: 1025}, 200},
 	} {

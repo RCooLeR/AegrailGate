@@ -134,9 +134,10 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 		}
 	}
 	makeWAF := func() (coraza.WAF, error) {
-		directives := fmt.Sprintf("SecRuleEngine On\nSecAuditEngine Off\nSecDebugLogLevel 0\nSecArgumentsLimit %d\nSecRequestBodyAccess On\nSecRequestBodyLimit %d\nSecRequestBodyInMemoryLimit %d\nSecRequestBodyLimitAction Reject\nSecResponseBodyAccess Off\n", CRSArgumentsLimit, maxBody, maxBody)
+		directives := fmt.Sprintf("SecRuleEngine On\nSecAuditEngine Off\nSecDebugLogLevel 0\nSecArgumentsLimit %d\nSecRequestBodyAccess On\nSecRequestBodyLimit %d\nSecRequestBodyNoFilesLimit %d\nSecRequestBodyInMemoryLimit %d\nSecRequestBodyLimitAction Reject\nSecResponseBodyAccess Off\n", CRSArgumentsLimit, maxBody, maxBody, min(maxBody, int64(maxRequestBody)))
 		cfg := coraza.NewWAFConfig().WithRootFS(ruleFS{mergefs.Merge(coreruleset.FS, corazaconf.FS)}).WithDirectivesFromFile("@coraza.conf-recommended").WithDirectives(directives).WithDirectivesFromFile("@crs-setup.conf.example")
 		cfg = cfg.WithDirectives(fmt.Sprintf(`SecAction "id:1100000,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d',%s"`, level, level, CRSBaselineInitActions()))
+		cfg = cfg.WithDirectives(CRSBaselinePreCRSDirectives())
 		for i, k := range order {
 			index := i + 1
 			if k.prefix {
@@ -218,11 +219,10 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 		emit(Event{Time: time.Now().UTC(), SiteID: siteID, Route: route, RuleID: id, Action: action, RequestID: requestID})
 	}
 	reject := func(code int) { event(0, "rejected"); http.Error(w, http.StatusText(code), code) }
-	allowWS := e.protection != nil && e.protection.AllowWebSockets
 	decompressGzip := e.protection != nil && e.protection.DecompressGzip
-	upgradeHeader := r.Header.Get("Upgrade")
+	upgradeHeaders := r.Header.Values("Upgrade")
 	contentEncoding := strings.TrimSpace(r.Header.Get("Content-Encoding"))
-	unsupportedUpgrade := upgradeHeader != "" && !(allowWS && strings.EqualFold(upgradeHeader, "websocket"))
+	unsupportedUpgrade := len(upgradeHeaders) > 1 || (len(upgradeHeaders) == 1 && !strings.EqualFold(strings.TrimSpace(upgradeHeaders[0]), "websocket"))
 	unsupportedEncoding := contentEncoding != "" && !(decompressGzip && strings.EqualFold(contentEncoding, "gzip"))
 	if r.Method == http.MethodConnect || r.ProtoMajor < 1 || r.ProtoMajor > 3 || unsupportedUpgrade || unsupportedEncoding || len(r.Trailer) > 0 {
 		reject(http.StatusUnsupportedMediaType)
@@ -257,7 +257,11 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 		reservedBytes += initialReserve
 		rc := http.NewResponseController(w)
 		// A real server must expose read deadlines, including through Unwrap wrappers.
-		if err := rc.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		readTimeout := 5 * time.Second
+		if bodyLimit > maxRequestBody {
+			readTimeout = min(readTimeout+time.Duration(bodyLimit>>20)*time.Second, 5*time.Minute)
+		}
+		if err := rc.SetReadDeadline(time.Now().Add(readTimeout)); err != nil {
 			reject(http.StatusServiceUnavailable)
 			return
 		}

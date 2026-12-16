@@ -128,17 +128,21 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 		{"ua-neobov-ascii", http.MethodPut, "/api/v1/consent/settings", "application/json", `{"description":"необов'язкові файли cookie для аналітики сайту"}`, 204},
 		{"ua-neobov-typo", http.MethodPut, "/api/v1/consent/settings", "application/json", `{"description":"необов’язкові файли cookie для аналітики сайту"}`, 204},
 		{"ua-cyrillic-lfi-bytes", http.MethodPost, "/api/v1/articles", "application/json", `{"body":"ЯЮЮЯ та ЮЮЯ у звичайному тексті"}`, 204},
+		{"ua-cyrillic-941310-km-per-hour", http.MethodPut, "/api/v1/content/4", "application/json", `{"body":"Швидкість 90 км/год, формат дім/офіс та 10 м/с"}`, 204},
 		{"cjk-arabic-hebrew", http.MethodPost, "/api/v1/i18n", "application/json", `{"ja":"東京の動物病院へようこそ","zh":"欢迎来到宠物护理中心","ar":"مرحبا بكم في عيادة الحيوانات","he":"ברוכים הבאים למרפאה"}`, 204},
 
 		// Legitimate modern web REST paths, content types, and structured JSON sizes.
 		{"rest-dot-com-domain", http.MethodGet, "/api/v1/sites/example.com", "", "", 204},
 		{"csp-report", http.MethodPost, "/api/v1/csp-report", "application/csp-report", `{"csp-report":{"blocked-uri":"https://example.test/a.js"}}`, 204},
-		{"text-plain-beacon", http.MethodPost, "/api/v1/beacon", "text/plain", `event=pageview`, 204},
-		{"octet-stream-upload", http.MethodPost, "/api/v1/upload", "application/octet-stream", "binary-payload", 204},
-		{"git-upload-pack", http.MethodPost, "/org/repo/git-upload-pack", "application/x-git-upload-pack-request", "0000", 204},
-		{"git-receive-pack", http.MethodPost, "/org/repo/git-receive-pack", "application/x-git-receive-pack-request", "0000", 204},
-		{"ndjson-ingest", http.MethodPost, "/api/v1/logs", "application/x-ndjson", `{"ok":true}`, 204},
-		{"image-png-put", http.MethodPut, "/api/v1/media/avatar", "image/png", "png-bytes", 204},
+		{"text-plain-beacon", http.MethodPost, "/api/v1/beacon", "text/plain", "event=pageview\nurl=https://example.test/?a=1&b=2\n", 204},
+		{"csv-multiline", http.MethodPost, "/api/v1/import", "text/csv", "name,note\nAlice,R&D\nBob,Sales & Ops\n", 204},
+		{"octet-stream-binary-apk", http.MethodPost, "/api/v1/media/files?name=app-0.4.0.apk", "application/octet-stream", strings.Repeat("PK\x03\x04\x00&a=b\r\n\xff\xfe\x80", 2000), 204},
+		{"apk-mime-upload", http.MethodPost, "/api/v1/media/files", "application/vnd.android.package-archive", strings.Repeat("PK\x03\x04\x00&x=1\xff\xfe", 2000), 204},
+		{"video-mp4-upload", http.MethodPost, "/api/v1/media/files", "video/mp4", strings.Repeat("\x00\x00\x00\x18ftypmp42&\xff\r\n", 2000), 204},
+		{"git-upload-pack", http.MethodPost, "/org/repo/git-upload-pack", "application/x-git-upload-pack-request", "0000\x00&\xff", 204},
+		{"git-receive-pack", http.MethodPost, "/org/repo/git-receive-pack", "application/x-git-receive-pack-request", "0000\x00&\xff", 204},
+		{"ndjson-multiline-ingest", http.MethodPost, "/api/v1/logs", "application/x-ndjson", "{\"ok\":true}\n{\"ok\":false}\n", 204},
+		{"image-png-put", http.MethodPut, "/api/v1/media/avatar", "image/png", "\x89PNG\r\n\x1a\n\x00&invalid\xff\xfe", 204},
 		{"large-json-blocks", http.MethodPut, "/api/v1/articles/42", "application/json", bigJSON.String(), 204},
 
 		// Legitimate English prose & Markdown in JSON bodies that previously tripped
@@ -148,6 +152,8 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 		{"markdown-json-braces-942550", http.MethodPut, "/api/v1/content/3", "application/json", `{"text":"Returns ` + "`{\\\"id\\\":1}`" + ` and listens on ` + "`[::1]`" + ` with \"{{.}}\"."}`, 204},
 
 		// Real attacks and restricted files/types MUST remain blocked.
+		{"octet-stream-query-sqli-blocked", http.MethodPost, "/api/v1/media/files?name=1%27%20OR%201%3D1--", "application/octet-stream", "PK\x03\x04binary", 403},
+		{"svg-xss-blocked", http.MethodPost, "/api/v1/media/files", "image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`, 403},
 		{"dot-git-config-blocked", http.MethodGet, "/.git/config", "", "", 403},
 		{"restricted-bak-blocked", http.MethodGet, "/backup/site.bak", "", "", 403},
 		{"restricted-sql-blocked", http.MethodGet, "/dump.sql", "", "", 403},

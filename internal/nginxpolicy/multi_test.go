@@ -297,6 +297,22 @@ func TestRenderMultiSiteScalesRequestBodyLimit(t *testing.T) {
 	if err := Bundle(bundle); err != nil {
 		t.Fatalf("Bundle: %v", err)
 	}
+	// Unconfigured NPM sites default to 128 MiB for both SecRequestBodyLimit
+	// and SecRequestBodyNoFilesLimit.
+	defaultRendered, err := RenderMultiSite(map[string]gate.Policy{
+		"default": {SchemaVersion: 2, Mode: "detect-only", ParanoiaLevel: 1},
+	}, bundle, false)
+	if err != nil {
+		t.Fatalf("RenderMultiSite default: %v", err)
+	}
+	if !strings.Contains(string(defaultRendered), "SecRequestBodyLimit 134217729\n") ||
+		!strings.Contains(string(defaultRendered), "SecRequestBodyNoFilesLimit 134217729\n") ||
+		!strings.Contains(string(defaultRendered), "SecRequestBodyLimitAction Reject") {
+		t.Fatal("expected 128 MiB default for SecRequestBodyLimit and SecRequestBodyNoFilesLimit")
+	}
+
+	// Configuring a larger site or route body limit (up to 512 MiB) scales both
+	// SecRequestBodyLimit and SecRequestBodyNoFilesLimit.
 	policies := map[string]gate.Policy{
 		"default": {SchemaVersion: 2, Mode: "detect-only", ParanoiaLevel: 1},
 		"upload.example.test": {
@@ -308,7 +324,9 @@ func TestRenderMultiSiteScalesRequestBodyLimit(t *testing.T) {
 				LoginFailures:     5,
 				WindowMinutes:     10,
 				LockoutMinutes:    30,
-				MaxBodyBytes:      4 << 20,
+				RouteBodyLimits: []gate.RouteBodyLimit{
+					{Route: "/api/v1/media/files", Match: "prefix", MaxBodyBytes: 256 << 20},
+				},
 			},
 		},
 	}
@@ -316,7 +334,9 @@ func TestRenderMultiSiteScalesRequestBodyLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderMultiSite: %v", err)
 	}
-	if !strings.Contains(string(rendered), "SecRequestBodyLimit 4194305\n") || !strings.Contains(string(rendered), "SecRequestBodyLimitAction Reject") {
-		t.Fatal("expected rejection at the first byte over 4 MiB")
+	if !strings.Contains(string(rendered), "SecRequestBodyLimit 268435457\n") ||
+		!strings.Contains(string(rendered), "SecRequestBodyNoFilesLimit 268435457\n") ||
+		!strings.Contains(string(rendered), "SecRequestBodyLimitAction Reject") {
+		t.Fatal("expected SecRequestBodyLimit and SecRequestBodyNoFilesLimit to scale to 256 MiB + 1")
 	}
 }

@@ -65,7 +65,7 @@
             }
           }
         },
-        "max_body_bytes": {"type":"integer","minimum":0,"maximum":16777216},
+        "max_body_bytes": {"type":"integer","minimum":0,"maximum":536870912},
         "route_body_limits": {
           "type":["array","null"],"maxItems":8,
           "items":{
@@ -73,7 +73,7 @@
             "properties":{
               "route":{"$ref":"#/$defs/path"},
               "match":{"enum":["","exact","prefix"]},
-              "max_body_bytes":{"type":"integer","minimum":1024,"maximum":16777216}
+              "max_body_bytes":{"type":"integer","minimum":1024,"maximum":536870912}
             }
           }
         },

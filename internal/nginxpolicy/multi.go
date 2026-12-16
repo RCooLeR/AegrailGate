@@ -13,11 +13,7 @@ import (
 )
 
 func siteAdmissionActions(p *gate.Protection, site int) string {
-	upgrades := 0
-	if p != nil && p.AllowWebSockets {
-		upgrades = 1
-	}
-	return fmt.Sprintf("setvar:'tx.aegrail_site=%d',setvar:'tx.aegrail_websockets=%d',%s", site, upgrades, bodyActions(p.SiteBodyLimit()))
+	return fmt.Sprintf("setvar:'tx.aegrail_site=%d',%s", site, bodyActions(multiSiteBodyLimit(p)))
 }
 
 // RenderMultiSite compiles all site policies into a SINGLE shared Coraza/CRS
@@ -54,9 +50,9 @@ func RenderMultiSite(policies map[string]gate.Policy, bundlePath string, demo bo
 	slices.Sort(siteIDs)
 
 	def := policies["default"]
-	maxBody := BodyCeiling(def.Protection)
+	maxBody := MultiSiteBodyCeiling(def.Protection)
 	for _, p := range policies {
-		maxBody = max(maxBody, BodyCeiling(p.Protection))
+		maxBody = max(maxBody, MultiSiteBodyCeiling(p.Protection))
 	}
 
 	var config strings.Builder
@@ -158,8 +154,10 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 	// If the default site is bypass and no specific host matched, turn off rule engine.
 	config.WriteString("SecRule TX:aegrail_mode \"@streq bypass\" \"id:1190010,phase:1,pass,t:none,nolog,ctl:ruleEngine=Off\"\n")
 	config.WriteString(declaredBodyGuard)
-	// Only an opted-in host can admit a single WebSocket upgrade.
-	config.WriteString(`SecRule &REQUEST_HEADERS:Upgrade "@gt %{tx.aegrail_websockets}" "id:1190011,phase:1,t:none,deny,status:415,nolog,auditlog"
+	config.WriteString(gate.CRSBaselinePreCRSDirectives())
+	// Allow a single standard RFC 6455 WebSocket upgrade; reject repeated Upgrade
+	// headers or non-WebSocket upgrade protocols (e.g. h2c request smuggling).
+	config.WriteString(`SecRule &REQUEST_HEADERS:Upgrade "@gt 1" "id:1190011,phase:1,t:none,deny,status:415,nolog,auditlog"
 SecRule REQUEST_HEADERS:Upgrade "!@rx (?i)^websocket$" "id:1190012,phase:1,t:none,deny,status:415,nolog,auditlog"
 `)
 
