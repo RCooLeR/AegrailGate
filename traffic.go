@@ -240,12 +240,8 @@ func (s *Store) inspect(id string, site *siteState, active engine, policy Policy
 			emit(Event{SiteID: id, RuleID: rule, Route: label, RequestID: requestID, Action: action})
 			if action == "blocked" {
 				if code == http.StatusTooManyRequests {
-					cooldown := settings.LockoutMinutes
-					if rule == requestRateRule && settings.RateCooldownMinutes > 0 {
-						cooldown = settings.RateCooldownMinutes
-					}
-					if cooldown > 0 {
-						out.Header().Set("Retry-After", strconv.Itoa(cooldown*60))
+					if seconds := site.guard.retryAfter(r); seconds > 0 {
+						out.Header().Set("Retry-After", strconv.Itoa(seconds))
 					}
 				}
 				http.Error(out, http.StatusText(code), code)

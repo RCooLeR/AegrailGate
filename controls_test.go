@@ -387,6 +387,52 @@ func TestRateCooldownMinutesAndCaseInsensitiveRestRoute(t *testing.T) {
 	controlWant(t, g, p, probe, wordpressProbeRule, 403, "wordpress-probe")
 }
 
+func TestMissingCooldownPreservesLoginWindow(t *testing.T) {
+	g, now := controlTestGuard()
+	p := effectiveProtection(nil)
+	p.RateCooldownMinutes = 1
+	p.NotFoundPerMinute = 2
+	p.LoginFailures = 2
+	login := controlRequest("POST", "/api/v1/session", "192.0.2.42")
+	page := controlRequest("GET", "/missing", "192.0.2.42")
+	g.after(p, login, 401)
+	for range 2 {
+		controlWant(t, g, p, page, 0, 0, "site")
+		g.after(p, page, 404)
+	}
+	controlWant(t, g, p, page, notFoundRule, 429, "not-found")
+	*now = now.Add(59*time.Second + 500*time.Millisecond)
+	if got := g.retryAfter(page); got != 1 {
+		t.Fatalf("remaining seconds = %d, want 1", got)
+	}
+	*now = now.Add(500 * time.Millisecond)
+	g.prune()
+	controlWant(t, g, p, login, 0, 0, "site")
+	g.after(p, login, 401)
+	controlWant(t, g, p, page, loginFailureRule, 429, "login-failures")
+	if got := g.retryAfter(page); got != 30*60 {
+		t.Fatalf("login lock = %d seconds, want 1800", got)
+	}
+}
+
+func TestTrafficCooldownDoesNotMaskConcurrentRecoveryLock(t *testing.T) {
+	g, now := controlTestGuard()
+	p := effectiveProtection(nil)
+	p.RateCooldownMinutes = 1
+	p.ResetAttempts = 1
+	p.RequestsPerMinute = 1
+	reset := controlRequest("POST", "/forgot-password", "192.0.2.45")
+	page := controlRequest("GET", "/catalog", "192.0.2.45")
+	controlWant(t, g, p, reset, 0, 0, "site")
+	controlWant(t, g, p, page, requestRateRule, 429, "rate-limit")
+	g.after(p, reset, 202)
+	*now = now.Add(time.Minute)
+	controlWant(t, g, p, page, resetAttemptRule, 429, "password-reset")
+	if got := g.retryAfter(page); got != 29*60 {
+		t.Fatalf("remaining recovery lock = %d seconds, want 1740", got)
+	}
+}
+
 func TestEmbeddedStoreTrustedProxiesRightmostUntrustedHop(t *testing.T) {
 	s, err := OpenDemo(filepath.Join(t.TempDir(), "policy.json"), []string{"one"})
 	if err != nil {

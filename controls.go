@@ -225,7 +225,12 @@ type peerControls struct {
 
 func (p *peerControls) expire(now time.Time) bool {
 	if !p.blockedUntil.IsZero() && !now.Before(p.blockedUntil) {
-		*p = peerControls{}
+		// A brief traffic cooldown must not reset a longer sign-in window.
+		if isRateRule(p.blockedRule) {
+			*p = peerControls{login: p.login, reset: p.reset}
+		} else {
+			*p = peerControls{}
+		}
 	}
 	return !now.Before(p.keepUntil) && !now.Before(p.blockedUntil) &&
 		!now.Before(p.rate.until) && !now.Before(p.missing.until) && !now.Before(p.login.until) && !now.Before(p.reset.until)
@@ -292,16 +297,39 @@ func (g *siteGuard) peer(ip string, now time.Time, create bool) *peerControls {
 	return entry
 }
 
+func isRateRule(rule int) bool {
+	return rule == requestRateRule || rule == notFoundRule
+}
+
 func (p *peerControls) lock(now time.Time, settings Protection, rule int, reason string) {
-	if now.Before(p.blockedUntil) {
-		return
-	}
 	minutes := settings.LockoutMinutes
-	if rule == requestRateRule && settings.RateCooldownMinutes > 0 {
+	if isRateRule(rule) && settings.RateCooldownMinutes > 0 {
 		minutes = settings.RateCooldownMinutes
 	}
-	p.blockedUntil = now.Add(time.Duration(minutes) * time.Minute)
+	until := now.Add(time.Duration(minutes) * time.Minute)
+	if now.Before(p.blockedUntil) {
+		// An in-flight login or recovery response may warrant a longer lock.
+		if !isRateRule(p.blockedRule) || isRateRule(rule) || !until.After(p.blockedUntil) {
+			return
+		}
+	}
+	p.blockedUntil = until
 	p.blockedRule, p.blockedReason = rule, reason
+}
+
+func (g *siteGuard) retryAfter(r *http.Request) int {
+	address, ok := controlPeer(r.RemoteAddr)
+	if !ok {
+		return 0
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if entry := g.peers[address.String()]; entry != nil {
+		if left := entry.blockedUntil.Sub(g.clock()); left > 0 {
+			return int((left + time.Second - 1) / time.Second)
+		}
+	}
+	return 0
 }
 
 // before evaluates only a normalized socket peer, never a forwarded header. The

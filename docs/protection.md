@@ -28,6 +28,12 @@ subsequent requests. Locks affect the entire protected site for that IP, expire 
 and are not extended by requests during an active lock. Each site maintains independent counters.
 Changing from enforce to detect-only records the same decisions and permits traffic to proceed.
 
+A positive `rate_cooldown_minutes` sets the cooldown for both request and 404 limits. Zero or an
+omitted value uses `lockout_minutes`. Login failures and recovery attempts always use
+`lockout_minutes`. Their counters survive a shorter traffic cooldown. A login or recovery response
+already in flight can trigger a longer lock. The Go handler reports the remaining seconds in
+`Retry-After` on a 429.
+
 Explicit IP/CIDR blocks take precedence over IP/CIDR allowlisting. An allowlisted client bypasses
 rate and brute-force lock decisions while still contributing to its counters. It remains subject to
 the WAF, explicit IP blocks, platform probe detection and bounded resource capacity. Removing an
