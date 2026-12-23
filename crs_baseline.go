@@ -45,6 +45,12 @@ func CRSBaselineInitActions() string {
 // route plain-text/CSV/NDJSON bodies to Coraza's RAW processor instead.
 // Headers, URI, query parameters, cookies, and Content-Length limits remain
 // fully inspected on every request.
+//
+// They also drop CRS 930130 for Pressprout's Atom feeds per content type
+// (/_pressprout/{locale}/feed.atom/{namespace}/{key}): its ".atom/" entry means
+// the Atom editor's dot folder but matches inside "feed.atom/". The path may hold
+// no other dot, and \A...\z spans the whole decoded path because Coraza matches
+// ^ and $ at every line break.
 func CRSBaselinePreCRSDirectives() string {
 	return crsBaselinePreCRSDirectives
 }
@@ -52,6 +58,7 @@ func CRSBaselinePreCRSDirectives() string {
 const crsBaselinePreCRSDirectives = `SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^(?:application/(?:octet-stream|pdf|zip|x-zip-compressed|gzip|x-gzip|x-tar|zstd|x-7z-compressed|vnd\.rar|vnd\.android\.package-archive|wasm|x-git-upload-pack-request|x-git-receive-pack-request|grpc|protobuf|x-protobuf|cbor|msgpack|msword|vnd\.openxmlformats-officedocument\.[a-z0-9.-]+|dns-message)|image/(?:png|jpeg|webp|gif|avif|bmp|tiff|heic|heif|x-icon|vnd\.microsoft\.icon)|video/[a-z0-9.+-]+|audio/[a-z0-9.+-]+|font/[a-z0-9.+-]+)(?:\s*;.*)?$" "id:1190015,phase:1,pass,t:none,nolog,noauditlog,ctl:requestBodyAccess=Off"
 SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^(?:text/(?:plain|csv|markdown|calendar|vcard)|application/(?:x-ndjson|graphql))(?:\s*;.*)?$" "id:1190016,phase:1,pass,t:none,nolog,noauditlog,ctl:requestBodyProcessor=RAW"
 SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^application/csp-report(?:\s*;.*)?$" "id:1190017,phase:1,pass,t:none,nolog,noauditlog,ctl:requestBodyProcessor=JSON"
+SecRule REQUEST_FILENAME "@rx \A/_pressprout/[A-Za-z0-9-]+/feed\.atom/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\z" "id:1190018,phase:1,pass,t:none,nolog,noauditlog,ctl:ruleRemoveById=930130"
 `
 
 // CRSBaselinePostDirectives returns post-CRS SecLang directives applied

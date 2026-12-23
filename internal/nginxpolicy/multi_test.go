@@ -340,3 +340,47 @@ func TestRenderMultiSiteScalesRequestBodyLimit(t *testing.T) {
 		t.Fatal("expected SecRequestBodyLimit and SecRequestBodyNoFilesLimit to scale to 256 MiB + 1")
 	}
 }
+
+func TestRenderMultiSiteAllowsPressproutAtomFeeds(t *testing.T) {
+	bundle := t.TempDir()
+	if err := Bundle(bundle); err != nil {
+		t.Fatalf("Bundle: %v", err)
+	}
+	rendered, err := RenderMultiSite(map[string]gate.Policy{
+		"default": {SchemaVersion: 2, Mode: "detect-only", ParanoiaLevel: 1},
+		// 921190 refuses line breaks in the path. Without it, the feed pattern itself must hold.
+		"site.example.test": {SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 1, DisabledRules: []int{921190}},
+	}, bundle, false)
+	if err != nil {
+		t.Fatalf("RenderMultiSite: %v", err)
+	}
+	waf, err := coraza.NewWAF(coraza.NewWAFConfig().WithDirectives(string(rendered)))
+	if err != nil {
+		t.Fatalf("coraza.NewWAF: %v", err)
+	}
+	for uri, want := range map[string]int{
+		"/_pressprout/en/feed.atom/core/post":                     200,
+		"/_pressprout/uk/feed.atom/my-site/release":               200,
+		"/.atom/config.cson":                                      403,
+		"/_pressprout/en/feed.atom/core/.env":                     403,
+		"/_pressprout/en/feed.atom/core/post/.git/config":         403,
+		"/_pressprout/en/feed.atom/core/post%0A/.git/config":      403,
+		"/.git/config%0A/_pressprout/en/feed.atom/core/post":      403,
+		"/_pressprout/en/feed.atom/core/post?f=/../../etc/passwd": 403,
+	} {
+		tx := waf.NewTransactionWithID("private-probe")
+		tx.ProcessConnection("198.51.100.1", 1234, "127.0.0.1", 80)
+		tx.ProcessURI(uri, "GET", "HTTP/1.1")
+		tx.AddRequestHeader("Host", "site.example.test")
+		got := 200
+		if it := tx.ProcessRequestHeaders(); it != nil {
+			got = it.Status
+		} else if it, _ := tx.ProcessRequestBody(); it != nil {
+			got = it.Status
+		}
+		_ = tx.Close()
+		if got != want {
+			t.Errorf("GET %s = %d, want %d", uri, got, want)
+		}
+	}
+}

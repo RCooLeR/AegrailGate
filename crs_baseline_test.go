@@ -133,6 +133,8 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 
 		// Legitimate modern web REST paths, content types, and structured JSON sizes.
 		{"rest-dot-com-domain", http.MethodGet, "/api/v1/sites/example.com", "", "", 204},
+		{"pressprout-atom-feed", http.MethodGet, "/_pressprout/en/feed.atom/core/post", "", "", 204},
+		{"pressprout-atom-feed-custom-type", http.MethodGet, "/_pressprout/zh-Hant/feed.atom/my-site/release_note", "", "", 204},
 		{"csp-report", http.MethodPost, "/api/v1/csp-report", "application/csp-report", `{"csp-report":{"blocked-uri":"https://example.test/a.js"}}`, 204},
 		{"text-plain-beacon", http.MethodPost, "/api/v1/beacon", "text/plain", "event=pageview\nurl=https://example.test/?a=1&b=2\n", 204},
 		{"csv-multiline", http.MethodPost, "/api/v1/import", "text/csv", "name,note\nAlice,R&D\nBob,Sales & Ops\n", 204},
@@ -155,6 +157,12 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 		{"octet-stream-query-sqli-blocked", http.MethodPost, "/api/v1/media/files?name=1%27%20OR%201%3D1--", "application/octet-stream", "PK\x03\x04binary", 403},
 		{"svg-xss-blocked", http.MethodPost, "/api/v1/media/files", "image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`, 403},
 		{"dot-git-config-blocked", http.MethodGet, "/.git/config", "", "", 403},
+		{"dot-atom-folder-blocked", http.MethodGet, "/.atom/config.cson", "", "", 403},
+		{"dot-atom-under-pressprout-blocked", http.MethodGet, "/_pressprout/en/.atom/core/post", "", "", 403},
+		{"atom-feed-dotfile-blocked", http.MethodGet, "/_pressprout/en/feed.atom/core/.env", "", "", 403},
+		{"atom-feed-deeper-path-blocked", http.MethodGet, "/_pressprout/en/feed.atom/core/post/.git/config", "", "", 403},
+		{"atom-feed-traversal-blocked", http.MethodGet, "/_pressprout/en/feed.atom/core/..%2f..%2fetc%2fpasswd", "", "", 403},
+		{"atom-feed-query-xss-blocked", http.MethodGet, "/_pressprout/en/feed.atom/core/post?q=%3Cscript%3Ealert(1)%3C/script%3E", "", "", 403},
 		{"restricted-bak-blocked", http.MethodGet, "/backup/site.bak", "", "", 403},
 		{"restricted-sql-blocked", http.MethodGet, "/dump.sql", "", "", 403},
 		{"unlisted-content-type-blocked", http.MethodPost, "/api/v1/data", "application/x-unknown-probe", "abc", 403},
