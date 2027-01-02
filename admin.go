@@ -571,6 +571,9 @@ func (s *Store) mergeAdminForm(active Policy, f url.Values) (Policy, string, err
 				*target = n
 			}
 		}
+		if f.Has("verify_crawlers_present") {
+			protection.VerifyCrawlers = f.Get("verify_crawlers") == "on"
+		}
 		protection.Ignore404 = formLines(f.Get("ignore_404"))
 		p.Protection = &protection
 	case "brute":

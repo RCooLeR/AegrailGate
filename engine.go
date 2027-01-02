@@ -123,9 +123,13 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 	exactScopes := map[string]int{}
 	var prefixScopes []exceptionScope
 	maxBody := int64(maxRequestBody)
+	maxArgs := 0
 	if p.Protection != nil {
 		if p.Protection.MaxBodyBytes > maxBody {
 			maxBody = p.Protection.MaxBodyBytes
+		}
+		if p.Protection.MaxArguments > maxArgs {
+			maxArgs = p.Protection.MaxArguments
 		}
 		for _, rb := range p.Protection.RouteBodyLimits {
 			if rb.MaxBodyBytes > maxBody {
@@ -133,8 +137,12 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 			}
 		}
 	}
+	argsLimit := EffectiveArgumentsLimit(maxArgs)
 	makeWAF := func() (coraza.WAF, error) {
-		directives := fmt.Sprintf("SecRuleEngine On\nSecAuditEngine Off\nSecDebugLogLevel 0\nSecArgumentsLimit %d\nSecRequestBodyAccess On\nSecRequestBodyLimit %d\nSecRequestBodyNoFilesLimit %d\nSecRequestBodyInMemoryLimit %d\nSecRequestBodyLimitAction Reject\nSecResponseBodyAccess Off\n", CRSArgumentsLimit, maxBody, maxBody, min(maxBody, int64(maxRequestBody)))
+		directives := fmt.Sprintf("SecRuleEngine On\nSecAuditEngine Off\nSecDebugLogLevel 0\nSecArgumentsLimit %d\nSecRequestBodyAccess On\nSecRequestBodyLimit %d\nSecRequestBodyNoFilesLimit %d\nSecRequestBodyInMemoryLimit %d\nSecRequestBodyLimitAction Reject\nSecResponseBodyAccess Off\nSecRuleRemoveById 200004\n", argsLimit, maxBody, maxBody, min(maxBody, int64(maxRequestBody)))
+		if p.Mode == "detect-only" {
+			directives += "SecRuleUpdateActionById 200005 \"pass\"\n"
+		}
 		cfg := coraza.NewWAFConfig().WithRootFS(ruleFS{mergefs.Merge(coreruleset.FS, corazaconf.FS)}).WithDirectivesFromFile("@coraza.conf-recommended").WithDirectives(directives).WithDirectivesFromFile("@crs-setup.conf.example")
 		cfg = cfg.WithDirectives(fmt.Sprintf(`SecAction "id:1100000,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d',%s"`, level, level, CRSBaselineInitActions()))
 		cfg = cfg.WithDirectives(CRSBaselinePreCRSDirectives())
@@ -151,6 +159,17 @@ func buildEngine(p Policy, demo bool) (engine, error) {
 			}
 			cfg = cfg.WithDirectives(fmt.Sprintf(`SecRule REQUEST_HEADERS:X-AegrailGate-Internal-Scope "@contains ,%d," "%s"`, index, actions))
 		}
+		// Re-declare rule 200004 after per-route exception scopes so route-scoped
+		// ctl:ruleRemoveById=200004 and site-wide DisabledRules both take effect.
+		// Rule 1190026 clears phase-2 rule 200005 if phase-1 already set
+		// ARGUMENTS_LIMIT_REACHED and survived (excluded, disabled, or detect-only),
+		// since Coraza shares one ARGUMENTS_LIMIT_REACHED flag across both phases.
+		argAction := "deny,status:400"
+		if p.Mode == "detect-only" {
+			argAction = "pass"
+		}
+		cfg = cfg.WithDirectives(fmt.Sprintf(`SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" "id:200004,phase:1,t:none,%s,nolog,msg:'Argument limit reached; request rejected (GET/PATH args)'"
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" "id:1190026,phase:1,t:none,pass,nolog,ctl:ruleRemoveById=200005"`, argAction))
 		rules, err := fs.Glob(coreruleset.FS, "@owasp_crs/REQUEST-*.conf")
 		if err != nil {
 			return nil, fmt.Errorf("list bundled CRS request rules: %w", err)
@@ -391,6 +410,11 @@ func (e *corazaEngine) serve(siteID string, next http.Handler, w http.ResponseWr
 			}
 		}
 	}
+	if interruption != nil && (interruption.RuleID == 200004 || interruption.RuleID == 200005) {
+		event(interruption.RuleID, "blocked")
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
 	if interruption != nil && interruption.RuleID >= 200001 && interruption.RuleID <= 200009 {
 		reject(http.StatusBadRequest)
 		return
@@ -460,5 +484,7 @@ var installedEligibleIDs = sync.OnceValue(func() map[int]bool {
 			}
 		}
 	}
+	result[200004] = true
+	result[200005] = true
 	return result
 })

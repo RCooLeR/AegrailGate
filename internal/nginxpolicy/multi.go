@@ -51,8 +51,12 @@ func RenderMultiSite(policies map[string]gate.Policy, bundlePath string, demo bo
 
 	def := policies["default"]
 	maxBody := MultiSiteBodyCeiling(def.Protection)
+	maxArgs := 0
 	for _, p := range policies {
 		maxBody = max(maxBody, MultiSiteBodyCeiling(p.Protection))
+		if p.Protection != nil && p.Protection.MaxArguments > maxArgs {
+			maxArgs = p.Protection.MaxArguments
+		}
 	}
 
 	var config strings.Builder
@@ -66,8 +70,9 @@ SecDebugLogLevel 0
 SecArgumentsLimit %d
 %s
 SecResponseBodyAccess Off
+SecRuleRemoveById 200004
 SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:415,nolog,auditlog"
-`, gate.CRSArgumentsLimit, bodyDirectives(maxBody))
+`, gate.MultiSiteArgumentsLimit(maxArgs), bodyDirectives(maxBody))
 
 	fmt.Fprintf(&config, "Include %q\n", path.Join(bundlePath, "@crs-setup.conf.example"))
 
@@ -99,7 +104,7 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 		fmt.Fprintf(&actions, "id:%d,phase:1,pass,t:none,nolog,setvar:'tx.aegrail_mode=%s',%s,setvar:'tx.blocking_paranoia_level=%d',setvar:'tx.detection_paranoia_level=%d'", nextID, p.Mode, siteAdmissionActions(p.Protection, index+1), pl, pl)
 		nextID++
 		for _, rid := range p.DisabledRules {
-			fmt.Fprintf(&actions, ",ctl:ruleRemoveById=%d", rid)
+			fmt.Fprintf(&actions, ",%s", multiSiteRuleRemoveCTL(rid))
 		}
 		fmt.Fprintf(&config, "SecRule REQUEST_HEADERS:Host \"@rx %s\" \"%s\"\n", hostPattern, actions.String())
 		nextID = renderBodyRoutes(&config, p.Protection, index+1, nextID)
@@ -114,7 +119,7 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 					uriPattern = fmt.Sprintf("^%s(?:/|[?]|$)", regexp.QuoteMeta(strings.TrimSuffix(ex.Route, "/")))
 				}
 			}
-			ctl := gate.FormatCorazaExceptionCTL(ex)
+			ctl := multiSiteExceptionCTL(ex)
 			fmt.Fprintf(&config, "SecRule REQUEST_HEADERS:Host \"@rx %s\" \"id:%d,phase:1,pass,t:none,nolog,chain\"\n", hostPattern, nextID)
 			nextID++
 			fmt.Fprintf(&config, "    SecRule REQUEST_METHOD \"@streq %s\" \"t:none,chain\"\n", ex.Method)
@@ -130,7 +135,7 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 			fmt.Fprintf(&actions, "id:%d,phase:1,pass,t:none,nolog", nextID)
 			nextID++
 			for _, rid := range def.DisabledRules {
-				fmt.Fprintf(&actions, ",ctl:ruleRemoveById=%d", rid)
+				fmt.Fprintf(&actions, ",%s", multiSiteRuleRemoveCTL(rid))
 			}
 			fmt.Fprintf(&config, "SecRule TX:aegrail_site \"@eq 0\" \"%s\"\n", actions.String())
 		}
@@ -143,7 +148,7 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 					uriPattern = fmt.Sprintf("^%s(?:/|[?]|$)", regexp.QuoteMeta(strings.TrimSuffix(ex.Route, "/")))
 				}
 			}
-			ctl := gate.FormatCorazaExceptionCTL(ex)
+			ctl := multiSiteExceptionCTL(ex)
 			fmt.Fprintf(&config, "SecRule TX:aegrail_site \"@eq 0\" \"id:%d,phase:1,pass,t:none,nolog,chain\"\n", nextID)
 			nextID++
 			fmt.Fprintf(&config, "    SecRule REQUEST_METHOD \"@streq %s\" \"t:none,chain\"\n", ex.Method)
@@ -153,6 +158,14 @@ SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:4
 
 	// If the default site is bypass and no specific host matched, turn off rule engine.
 	config.WriteString("SecRule TX:aegrail_mode \"@streq bypass\" \"id:1190010,phase:1,pass,t:none,nolog,ctl:ruleEngine=Off\"\n")
+	// Re-declare rule 200004 after per-host dispatch, bypass, DisabledRules, and
+	// route exceptions so bypassed/excluded hosts never log or block on phase-1 args.
+	config.WriteString(`SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" "id:200004,phase:1,t:none,pass,nolog,auditlog,msg:'Argument limit reached; request rejected (GET/PATH args)',chain"
+    SecRule TX:aegrail_mode "!@streq bypass" "t:none"
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" "id:1190024,phase:1,t:none,deny,status:400,nolog,auditlog,chain"
+    SecRule TX:aegrail_mode "@streq enforce" "t:none"
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" "id:1190026,phase:1,t:none,pass,nolog,noauditlog,ctl:ruleRemoveById=200005,ctl:ruleRemoveById=1190025"
+`)
 	config.WriteString(declaredBodyGuard)
 	config.WriteString(gate.CRSBaselinePreCRSDirectives())
 	// Allow a single standard RFC 6455 WebSocket upgrade; reject repeated Upgrade
@@ -196,7 +209,11 @@ SecRule REQUEST_HEADERS:Upgrade "!@rx (?i)^websocket$" "id:1190012,phase:1,t:non
 	config.WriteString(`SecRule TX:BLOCKING_INBOUND_ANOMALY_SCORE "@ge %{tx.inbound_anomaly_score_threshold}" "id:1190020,phase:2,deny,status:403,nolog,auditlog,chain"
     SecRule TX:aegrail_mode "@streq enforce" "t:none"
 `)
-	config.WriteString("SecRuleUpdateActionById 200002-200005 \"nolog,auditlog\"\n")
+	config.WriteString("SecRuleUpdateActionById 200002-200003 \"nolog,auditlog\"\n")
+	config.WriteString("SecRuleUpdateActionById 200005 \"pass,nolog,auditlog\"\n")
+	config.WriteString(`SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" "id:1190025,phase:2,t:none,deny,status:400,nolog,auditlog,chain"
+    SecRule TX:aegrail_mode "@streq enforce" "t:none"
+`)
 	config.WriteString("SecRuleUpdateActionById 200009 \"nolog,auditlog\"\n")
 
 	if demo {
@@ -205,4 +222,28 @@ SecRule REQUEST_HEADERS:Upgrade "!@rx (?i)^websocket$" "id:1190012,phase:1,t:non
 	}
 
 	return []byte(config.String()), nil
+}
+
+func multiSiteRuleRemoveCTL(id int) string {
+	switch id {
+	case 200004:
+		return "ctl:ruleRemoveById=200004,ctl:ruleRemoveById=1190024"
+	case 200005:
+		return "ctl:ruleRemoveById=200005,ctl:ruleRemoveById=1190025"
+	default:
+		return fmt.Sprintf("ctl:ruleRemoveById=%d", id)
+	}
+}
+
+func multiSiteExceptionCTL(ex gate.Exception) string {
+	ctl := gate.FormatCorazaExceptionCTL(ex)
+	if ex.Tag == "" && ex.Target == "" {
+		switch ex.RuleID {
+		case 200004:
+			return ctl + ",ctl:ruleRemoveById=1190024"
+		case 200005:
+			return ctl + ",ctl:ruleRemoveById=1190025"
+		}
+	}
+	return ctl
 }

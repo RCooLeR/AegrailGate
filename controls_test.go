@@ -37,7 +37,11 @@ func TestProtectionDefaultsAndValidation(t *testing.T) {
 	if err := p.validate(); err != nil {
 		t.Fatal(err)
 	}
-	if !p.EnabledRate || !p.BruteForce || !p.WordPressProbes || !controlPathMatches(p.LoginPaths, "/api/v1/session") || !controlPathMatches(p.ResetPaths, "/api/v1/account-recovery/request") {
+	if !p.EnabledRate || !p.BruteForce || !p.WordPressProbes ||
+		p.RequestsPerMinute != 1200 || p.NotFoundPerMinute != 60 || p.RateCooldownMinutes != 1 ||
+		!controlPathMatches(p.LoginPaths, "/api/v1/session") ||
+		!controlPathMatches(p.ResetPaths, "/api/v1/account-recovery/request") ||
+		!controlPathMatches(p.Ignore404, "/.well-known/security.txt") {
 		t.Fatal("default Go application profile is incomplete")
 	}
 	p.LoginPaths[0] = "/changed"
@@ -54,6 +58,8 @@ func TestProtectionDefaultsAndValidation(t *testing.T) {
 		func(p *Protection) { p.Ignore404 = []string{"/assets/*"} },
 		func(p *Protection) { p.MaxBodyBytes = -1 },
 		func(p *Protection) { p.MaxBodyBytes = maxConfigurableBodyBytes + 1 },
+		func(p *Protection) { p.MaxArguments = -1 },
+		func(p *Protection) { p.MaxArguments = MaxConfigurableArguments + 1 },
 		func(p *Protection) {
 			p.RouteBodyLimits = []RouteBodyLimit{{Route: "/api/v1/media/files", Match: "prefix", MaxBodyBytes: maxConfigurableBodyBytes + 1}}
 		},
@@ -69,6 +75,7 @@ func TestProtectionDefaultsAndValidation(t *testing.T) {
 	p.NotFoundPerMinute = 0
 	p.ResetAttempts = 0
 	p.MaxBodyBytes = 128 << 20
+	p.MaxArguments = 500000
 	p.RouteBodyLimits = []RouteBodyLimit{{Route: "/api/v1/media/files", Match: "prefix", MaxBodyBytes: 512 << 20}}
 	if err := p.validate(); err != nil {
 		t.Fatal(err)
@@ -255,6 +262,7 @@ func TestControlPruneReleasesIdleAndFutureLocks(t *testing.T) {
 	p := effectiveProtection(nil)
 	p.RequestsPerMinute = 1
 	p.LockoutMinutes = 2
+	p.RateCooldownMinutes = 2
 	idle := controlRequest("GET", "/catalog", "192.0.2.90")
 	locked := controlRequest("GET", "/catalog", "192.0.2.91")
 	controlWant(t, g, p, idle, 0, 0, "site")
@@ -336,6 +344,7 @@ func TestControlCapacityKeepsLockedClientsAndExpires(t *testing.T) {
 	p := effectiveProtection(nil)
 	p.RequestsPerMinute = 1
 	p.LockoutMinutes = 2
+	p.RateCooldownMinutes = 2
 	r := controlRequest("GET", "/catalog", "192.0.2.60")
 	controlWant(t, g, p, r, 0, 0, "site")
 	controlWant(t, g, p, r, requestRateRule, 429, "rate-limit")

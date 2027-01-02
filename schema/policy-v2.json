@@ -66,6 +66,7 @@
           }
         },
         "max_body_bytes": {"type":"integer","minimum":0,"maximum":536870912},
+        "max_arguments": {"type":"integer","minimum":0,"maximum":1000000},
         "route_body_limits": {
           "type":["array","null"],"maxItems":8,
           "items":{

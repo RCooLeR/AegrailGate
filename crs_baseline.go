@@ -12,10 +12,41 @@ import (
 	coreruleset "github.com/corazawaf/coraza-coreruleset/crs/v4"
 )
 
-// CRSArgumentsLimit raises Coraza's flattened argument cap above the 1000
-// default so structured JSON documents (such as CMS block payloads) are not
-// falsely rejected by rule 200005 while keeping argument-flood DoS bounded.
-const CRSArgumentsLimit = 8192
+// CRSArgumentsLimit is the default Coraza flattened argument cap (65x above
+// Coraza's 1000 default) so structured JSON documents (CMS blocks, telemetry
+// heartbeats, API batches) are not falsely rejected by rule 200005 while
+// keeping per-request OWASP CRS argument-scan CPU bounded.
+const CRSArgumentsLimit = 65536
+
+// MaxConfigurableArguments caps explicit per-site protection.max_arguments.
+const MaxConfigurableArguments = 1_000_000
+
+// EffectiveArgumentsLimit returns the SecArgumentsLimit for a single-site WAF:
+// CRSArgumentsLimit when configured <= 0, or configured clamped to
+// [1, MaxConfigurableArguments].
+func EffectiveArgumentsLimit(configured int) int {
+	if configured <= 0 {
+		return CRSArgumentsLimit
+	}
+	if configured > MaxConfigurableArguments {
+		return MaxConfigurableArguments
+	}
+	return configured
+}
+
+// MultiSiteArgumentsLimit returns the shared SecArgumentsLimit for a multi-site
+// WAF: never below CRSArgumentsLimit so one site's tighter limit cannot break
+// unlisted or sibling sites, scaling up to MaxConfigurableArguments when any
+// site configures a higher protection.max_arguments.
+func MultiSiteArgumentsLimit(maxConfigured int) int {
+	if maxConfigured <= CRSArgumentsLimit {
+		return CRSArgumentsLimit
+	}
+	if maxConfigured > MaxConfigurableArguments {
+		return MaxConfigurableArguments
+	}
+	return maxConfigured
+}
 
 const (
 	crsAllowedMethods = "|GET| |HEAD| |POST| |PUT| |PATCH| |DELETE| |OPTIONS|"
@@ -51,6 +82,13 @@ func CRSBaselineInitActions() string {
 // the Atom editor's dot folder but matches inside "feed.atom/". The path may hold
 // no other dot, and \A...\z spans the whole decoded path because Coraza matches
 // ^ and $ at every line break.
+//
+// They also drop CRS 932260 on the single "path" query parameter of Pressprout's
+// consent config endpoint (GET /_pressprout/consent/config?lang=...&path=...)
+// when that parameter is a plain canonical URL path with no shell metacharacters,
+// so article slugs starting with Unix command names (e.g. /projects/docker-htop)
+// are not falsely blocked while traversal, XSS, HPP, and command injection stay
+// enforced.
 func CRSBaselinePreCRSDirectives() string {
 	return crsBaselinePreCRSDirectives
 }
@@ -59,6 +97,10 @@ const crsBaselinePreCRSDirectives = `SecRule REQUEST_HEADERS:Content-Type "@rx (
 SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^(?:text/(?:plain|csv|markdown|calendar|vcard)|application/(?:x-ndjson|graphql))(?:\s*;.*)?$" "id:1190016,phase:1,pass,t:none,nolog,noauditlog,ctl:requestBodyProcessor=RAW"
 SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^application/csp-report(?:\s*;.*)?$" "id:1190017,phase:1,pass,t:none,nolog,noauditlog,ctl:requestBodyProcessor=JSON"
 SecRule REQUEST_FILENAME "@rx \A/_pressprout/[A-Za-z0-9-]+/feed\.atom/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\z" "id:1190018,phase:1,pass,t:none,nolog,noauditlog,ctl:ruleRemoveById=930130"
+SecRule REQUEST_METHOD "@streq GET" "id:1190019,phase:2,pass,t:none,nolog,noauditlog,chain"
+    SecRule REQUEST_FILENAME "@streq /_pressprout/consent/config" "t:none,chain"
+    SecRule &ARGS:path "@eq 1" "t:none,chain"
+    SecRule ARGS:path "@rx \A/[A-Za-z0-9/._~-]{0,256}\z" "t:none,ctl:ruleRemoveTargetById=932260;ARGS:path"
 `
 
 // CRSBaselinePostDirectives returns post-CRS SecLang directives applied

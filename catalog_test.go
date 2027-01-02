@@ -99,18 +99,23 @@ func TestNativeCatalogMatchesWorkerRules(t *testing.T) {
 		}
 	}
 	for id, want := range map[int]string{
+		200004: "enabled", 200005: "enabled",
 		941100: "enabled", 920274: "detect-only", 920273: "disabled",
 		905100: "not-inspected", 905110: "not-inspected",
 		1100001: "internal", 1100002: "internal",
 		1190001: "internal", 1190002: "internal", 1190003: "internal",
 		1190004: "internal", 1190005: "internal",
 		1190007: "internal", 1190011: "internal", 1190012: "internal",
+		1190024: "internal", 1190025: "internal", 1190026: "internal",
 	} {
 		if got := catalog[id].Status; got != want {
 			t.Errorf("rule %d has status %q, want %q", id, got, want)
 		}
 		if (want == "internal" || want == "not-inspected") && catalog[id].Toggleable {
 			t.Errorf("rule %d is toggleable", id)
+		}
+		if (id == 200004 || id == 200005) && !catalog[id].Toggleable {
+			t.Errorf("rule %d should be toggleable", id)
 		}
 	}
 	if _, extra := catalog[1100003]; extra {

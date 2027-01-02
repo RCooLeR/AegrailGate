@@ -104,7 +104,8 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 	}
 
 	// Build a valid JSON document with >1000 flattened leaf arguments (exceeds
-	// Coraza's 1000 default, fits comfortably inside CRSArgumentsLimit=4096).
+	// Coraza's 1000 default) and a large telemetry batch (>10,000 leaves, above
+	// the legacy 8192 cap) that fits comfortably inside CRSArgumentsLimit.
 	var bigJSON strings.Builder
 	bigJSON.WriteString(`{"blocks":[`)
 	for i := range 400 {
@@ -114,6 +115,16 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 		fmt.Fprintf(&bigJSON, `{"id":%d,"type":"paragraph","text":"Block %d"}`, i, i)
 	}
 	bigJSON.WriteString(`]}`)
+
+	var telemetryJSON strings.Builder
+	telemetryJSON.WriteString(`{"beats":[`)
+	for i := range 10000 {
+		if i > 0 {
+			telemetryJSON.WriteByte(',')
+		}
+		telemetryJSON.WriteString(`"ok"`)
+	}
+	telemetryJSON.WriteString(`]}`)
 
 	cases := []struct {
 		name        string
@@ -135,6 +146,8 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 		{"rest-dot-com-domain", http.MethodGet, "/api/v1/sites/example.com", "", "", 204},
 		{"pressprout-atom-feed", http.MethodGet, "/_pressprout/en/feed.atom/core/post", "", "", 204},
 		{"pressprout-atom-feed-custom-type", http.MethodGet, "/_pressprout/zh-Hant/feed.atom/my-site/release_note", "", "", 204},
+		{"pressprout-consent-config-docker-slug", http.MethodGet, "/_pressprout/consent/config?lang=en&path=%2Fprojects%2Fdocker-htop", "", "", 204},
+		{"pressprout-consent-config-uk-docker-slug", http.MethodGet, "/_pressprout/consent/config?lang=uk&path=%2Fuk%2Fnotes%2Fdocker-cli-plugins", "", "", 204},
 		{"csp-report", http.MethodPost, "/api/v1/csp-report", "application/csp-report", `{"csp-report":{"blocked-uri":"https://example.test/a.js"}}`, 204},
 		{"text-plain-beacon", http.MethodPost, "/api/v1/beacon", "text/plain", "event=pageview\nurl=https://example.test/?a=1&b=2\n", 204},
 		{"csv-multiline", http.MethodPost, "/api/v1/import", "text/csv", "name,note\nAlice,R&D\nBob,Sales & Ops\n", 204},
@@ -146,6 +159,7 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 		{"ndjson-multiline-ingest", http.MethodPost, "/api/v1/logs", "application/x-ndjson", "{\"ok\":true}\n{\"ok\":false}\n", 204},
 		{"image-png-put", http.MethodPut, "/api/v1/media/avatar", "image/png", "\x89PNG\r\n\x1a\n\x00&invalid\xff\xfe", 204},
 		{"large-json-blocks", http.MethodPut, "/api/v1/articles/42", "application/json", bigJSON.String(), 204},
+		{"large-json-telemetry-10k", http.MethodPost, "/hub/v1/heartbeats", "application/json", telemetryJSON.String(), 204},
 
 		// Legitimate English prose & Markdown in JSON bodies that previously tripped
 		// Windows-only RCE rules (932120/932125/932140/932370/932380) and 942550.
@@ -163,6 +177,11 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 		{"atom-feed-deeper-path-blocked", http.MethodGet, "/_pressprout/en/feed.atom/core/post/.git/config", "", "", 403},
 		{"atom-feed-traversal-blocked", http.MethodGet, "/_pressprout/en/feed.atom/core/..%2f..%2fetc%2fpasswd", "", "", 403},
 		{"atom-feed-query-xss-blocked", http.MethodGet, "/_pressprout/en/feed.atom/core/post?q=%3Cscript%3Ealert(1)%3C/script%3E", "", "", 403},
+		{"consent-config-shell-metachar-blocked", http.MethodGet, "/_pressprout/consent/config?lang=en&path=%2Fprojects%2Fdocker-htop%3Bcat%20%2Fetc%2Fpasswd", "", "", 403},
+		{"consent-config-hpp-blocked", http.MethodGet, "/_pressprout/consent/config?lang=en&path=%2Fprojects%2Fdocker-htop&path=%2Fbin%2Fsh%20-c%20id", "", "", 403},
+		{"consent-config-traversal-blocked", http.MethodGet, "/_pressprout/consent/config?lang=en&path=%2F..%2F..%2Fetc%2Fpasswd", "", "", 403},
+		{"consent-config-xss-blocked", http.MethodGet, "/_pressprout/consent/config?lang=en&path=%3Cscript%3Ealert(1)%3C/script%3E", "", "", 403},
+		{"consent-config-other-param-rce-blocked", http.MethodGet, "/_pressprout/consent/config?lang=%2Fprojects%2Fdocker-htop&path=%2Fok", "", "", 403},
 		{"restricted-bak-blocked", http.MethodGet, "/backup/site.bak", "", "", 403},
 		{"restricted-sql-blocked", http.MethodGet, "/dump.sql", "", "", 403},
 		{"unlisted-content-type-blocked", http.MethodPost, "/api/v1/data", "application/x-unknown-probe", "abc", 403},
@@ -208,5 +227,28 @@ func TestCRSBaselineMultilingualAndModernWebSafety(t *testing.T) {
 		Exceptions:    []Exception{{RuleID: 932380, Route: "/api/v1/content/", Match: "prefix", Method: http.MethodPut}},
 	}); err != nil {
 		t.Fatalf("compilePolicy with legacy Windows RCE exclusion failed: %v", err)
+	}
+}
+
+func TestEffectiveAndMultiSiteArgumentsLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured int
+		wantSingle int
+		wantMulti  int
+	}{
+		{"default-zero", 0, CRSArgumentsLimit, CRSArgumentsLimit},
+		{"negative-uses-default", -10, CRSArgumentsLimit, CRSArgumentsLimit},
+		{"tighter-single-only", 4096, 4096, CRSArgumentsLimit},
+		{"exact-default", CRSArgumentsLimit, CRSArgumentsLimit, CRSArgumentsLimit},
+		{"higher-override", 500000, 500000, 500000},
+		{"clamped-to-max", MaxConfigurableArguments + 500, MaxConfigurableArguments, MaxConfigurableArguments},
+	} {
+		if got := EffectiveArgumentsLimit(tc.configured); got != tc.wantSingle {
+			t.Errorf("%s: EffectiveArgumentsLimit(%d) = %d, want %d", tc.name, tc.configured, got, tc.wantSingle)
+		}
+		if got := MultiSiteArgumentsLimit(tc.configured); got != tc.wantMulti {
+			t.Errorf("%s: MultiSiteArgumentsLimit(%d) = %d, want %d", tc.name, tc.configured, got, tc.wantMulti)
+		}
 	}
 }

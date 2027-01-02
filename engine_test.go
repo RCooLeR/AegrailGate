@@ -321,3 +321,137 @@ func TestAllowedMethodsRESTAndMethodEnforcement(t *testing.T) {
 		}
 	}
 }
+
+func makeJSONArrayPayload(count int) string {
+	var b strings.Builder
+	b.Grow(count*4 + 16)
+	b.WriteString(`{"r":[`)
+	for i := range count {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`"x"`)
+	}
+	b.WriteString(`]}`)
+	return b.String()
+}
+
+func makeQueryArgs(count int) string {
+	var b strings.Builder
+	b.Grow(count * 4)
+	for i := range count {
+		if i > 0 {
+			b.WriteByte('&')
+		}
+		b.WriteString("a=1")
+	}
+	return b.String()
+}
+
+func TestArgumentLimitModeAwareAndExcludable(t *testing.T) {
+	const testLimit = 16
+	overLimitJSON := makeJSONArrayPayload(testLimit + 4)
+	overLimitQuery := "/query?" + makeQueryArgs(testLimit+4)
+	otherQuery := "/other?" + makeQueryArgs(testLimit+4)
+
+	withLimit := func(limit int) *Protection {
+		p := effectiveProtection(nil)
+		p.MaxArguments = limit
+		return &p
+	}
+
+	runReq := func(t *testing.T, p Policy, method, target, contentType, body string) (int, []Event) {
+		t.Helper()
+		e, err := compilePolicy(p)
+		if err != nil {
+			t.Fatalf("compilePolicy: %v", err)
+		}
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = strings.NewReader(body)
+		}
+		r := httptest.NewRequest(method, target, bodyReader)
+		if contentType != "" {
+			r.Header.Set("Content-Type", contentType)
+		}
+		w := deadlineRecorder{httptest.NewRecorder()}
+		var events []Event
+		e.serve("site", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }), w, r, func(ev Event) {
+			events = append(events, ev)
+		})
+		return w.Code, events
+	}
+
+	hasEvent := func(events []Event, ruleID int, action string) bool {
+		for _, ev := range events {
+			if ev.RuleID == ruleID && ev.Action == action {
+				return true
+			}
+		}
+		return false
+	}
+
+	// detect-only logs 200005 as detected and passes, while malformed JSON still returns 400.
+	code, events := runReq(t, Policy{SchemaVersion: 2, Mode: "detect-only", ParanoiaLevel: 1, Protection: withLimit(testLimit)}, http.MethodPost, "/ingest", "application/json", overLimitJSON)
+	if code != 204 || !hasEvent(events, 200005, "detected") {
+		t.Fatalf("detect-only over-limit JSON: code=%d events=%+v, want 204 with 200005 detected", code, events)
+	}
+	code, _ = runReq(t, Policy{SchemaVersion: 2, Mode: "detect-only", ParanoiaLevel: 1, Protection: withLimit(testLimit)}, http.MethodPost, "/ingest", "application/json", `{"broken":`)
+	if code != 400 {
+		t.Fatalf("detect-only malformed JSON: code=%d, want 400", code)
+	}
+
+	// enforce blocks with 400 and records rule 200005.
+	code, events = runReq(t, Policy{SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 1, Protection: withLimit(testLimit)}, http.MethodPost, "/ingest", "application/json", overLimitJSON)
+	if code != 400 || !hasEvent(events, 200005, "blocked") {
+		t.Fatalf("enforce over-limit JSON: code=%d events=%+v, want 400 with 200005 blocked", code, events)
+	}
+
+	// Raising protection.max_arguments admits the payload in enforce mode.
+	code, _ = runReq(t, Policy{SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 1, Protection: withLimit(testLimit + 10)}, http.MethodPost, "/ingest", "application/json", overLimitJSON)
+	if code != 204 {
+		t.Fatalf("enforce with higher max_arguments: code=%d, want 204", code)
+	}
+
+	// Disabling 200005 or excluding it per-route allows matching requests while still blocking others.
+	code, _ = runReq(t, Policy{SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 1, DisabledRules: []int{200005}, Protection: withLimit(testLimit)}, http.MethodPost, "/ingest", "application/json", overLimitJSON)
+	if code != 204 {
+		t.Fatalf("enforce with disabled 200005: code=%d, want 204", code)
+	}
+	scoped200005 := Policy{
+		SchemaVersion: 2,
+		Mode:          "enforce",
+		ParanoiaLevel: 1,
+		Protection:    withLimit(testLimit),
+		Exceptions:    []Exception{{RuleID: 200005, Route: "/ingest", Method: http.MethodPost}},
+	}
+	if code, _ := runReq(t, scoped200005, http.MethodPost, "/ingest", "application/json", overLimitJSON); code != 204 {
+		t.Fatalf("enforce with route exception on 200005 (/ingest): code=%d, want 204", code)
+	}
+	if code, _ := runReq(t, scoped200005, http.MethodPost, "/other", "application/json", overLimitJSON); code != 400 {
+		t.Fatalf("enforce with route exception on 200005 (/other): code=%d, want 400", code)
+	}
+
+	// Phase-1 rule 200004 honors detect-only and per-route exceptions too.
+	code, events = runReq(t, Policy{SchemaVersion: 2, Mode: "detect-only", ParanoiaLevel: 1, Protection: withLimit(testLimit)}, http.MethodGet, overLimitQuery, "", "")
+	if code != 204 || !hasEvent(events, 200004, "detected") {
+		t.Fatalf("detect-only over-limit GET query: code=%d events=%+v, want 204 with 200004 detected", code, events)
+	}
+	scoped200004 := Policy{
+		SchemaVersion: 2,
+		Mode:          "enforce",
+		ParanoiaLevel: 1,
+		Protection:    withLimit(testLimit),
+		Exceptions:    []Exception{{RuleID: 200004, Route: "/query", Method: http.MethodGet}},
+	}
+	if code, _ := runReq(t, scoped200004, http.MethodGet, overLimitQuery, "", ""); code != 204 {
+		t.Fatalf("enforce with route exception on 200004 (/query): code=%d, want 204", code)
+	}
+	if code, events := runReq(t, scoped200004, http.MethodGet, otherQuery, "", ""); code != 400 || !hasEvent(events, 200004, "blocked") {
+		t.Fatalf("enforce with route exception on 200004 (/other): code=%d events=%+v, want 400 with 200004 blocked", code, events)
+	}
+	// Disabling 200004 alone must still keep 200005 enforced on over-limit POST bodies.
+	if code, events := runReq(t, Policy{SchemaVersion: 2, Mode: "enforce", ParanoiaLevel: 1, DisabledRules: []int{200004}, Protection: withLimit(testLimit)}, http.MethodPost, "/ingest", "application/json", overLimitJSON); code != 400 || !hasEvent(events, 200005, "blocked") {
+		t.Fatalf("enforce with disabled 200004 on over-limit POST JSON: code=%d events=%+v, want 400 with 200005 blocked", code, events)
+	}
+}

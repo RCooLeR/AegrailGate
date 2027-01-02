@@ -51,6 +51,7 @@ type Protection struct {
 	HistoryQueryKeys         []string         `json:"history_query_keys,omitempty"`
 	RouteRates               []RouteRateLimit `json:"route_rates,omitempty"`
 	MaxBodyBytes             int64            `json:"max_body_bytes,omitempty"`
+	MaxArguments             int              `json:"max_arguments,omitempty"`
 	RouteBodyLimits          []RouteBodyLimit `json:"route_body_limits,omitempty"`
 	AllowWebSockets          bool             `json:"allow_websockets,omitempty"`
 	DecompressGzip           bool             `json:"decompress_gzip,omitempty"`
@@ -63,14 +64,15 @@ func effectiveProtection(p *Protection) Protection {
 		return *p
 	}
 	return Protection{
-		EnabledRate: true, RequestsPerMinute: 600, NotFoundPerMinute: 30,
+		EnabledRate: true, RequestsPerMinute: 1200, NotFoundPerMinute: 60,
 		CrawlerRequestsPerMinute: 120, CrawlerNotFoundPerMinute: 10,
 		LoginFailures: 5, ResetAttempts: 5, WindowMinutes: 10, LockoutMinutes: 30,
-		BruteForce: true, WordPressProbes: true,
+		RateCooldownMinutes: 1,
+		BruteForce:          true, WordPressProbes: true,
 		AllowIPs: []string{}, BlockIPs: []string{},
 		LoginPaths: []string{"/api/v1/session", "/login", "/signin"},
 		ResetPaths: []string{"/api/v1/account-recovery/request", "/api/v1/account-recovery/reset", "/forgot-password", "/reset-password"},
-		Ignore404:  []string{"/favicon.ico", "/robots.txt", "/apple-touch-icon.png"},
+		Ignore404:  []string{"/favicon.ico", "/robots.txt", "/apple-touch-icon.png", "/.well-known/security.txt"},
 	}
 }
 
@@ -120,6 +122,9 @@ func (p Protection) validate() error {
 	}
 	if p.MaxBodyBytes < 0 || p.MaxBodyBytes > maxConfigurableBodyBytes {
 		return errors.New("max_body_bytes must be between 0 (default) and 536870912")
+	}
+	if p.MaxArguments < 0 || p.MaxArguments > MaxConfigurableArguments {
+		return errors.New("max_arguments must be between 0 (auto) and 1000000")
 	}
 	if len(p.RouteRates) > 16 {
 		return errors.New("at most 16 per-route rate overrides are allowed")
@@ -453,7 +458,7 @@ func (g *siteGuard) after(p Protection, r *http.Request, status int) {
 	if !ok {
 		return
 	}
-	_, missingLimit := controlLimits(p, r)
+	_, missingLimit := controlLimitsForPeer(p, r, address)
 	missing := p.EnabledRate && missingLimit > 0 && status == http.StatusNotFound && !controlPathMatches(p.Ignore404, r.URL.Path)
 	login := p.BruteForce && r.Method == http.MethodPost && (status == http.StatusUnauthorized || status == http.StatusForbidden) && controlPathMatches(p.LoginPaths, r.URL.Path)
 	reset := p.BruteForce && p.ResetAttempts > 0 && r.Method == http.MethodPost && controlPathMatches(p.ResetPaths, r.URL.Path)

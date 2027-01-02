@@ -61,6 +61,11 @@ func Render(p gate.Policy, bundlePath string, demo bool) ([]byte, error) {
 		}
 	}
 
+	maxBody := BodyCeiling(p.Protection)
+	maxArgs := 0
+	if p.Protection != nil {
+		maxArgs = p.Protection.MaxArguments
+	}
 	var config strings.Builder
 	fmt.Fprintf(&config, "Include %q\n", path.Join(bundlePath, "@coraza.conf-recommended"))
 	fmt.Fprintf(&config, `SecRuleEngine On
@@ -72,9 +77,10 @@ SecDebugLogLevel 0
 SecArgumentsLimit %d
 %s
 SecResponseBodyAccess Off
+SecRuleRemoveById 200004
 SecRule REQUEST_METHOD "@streq CONNECT" "id:1190001,phase:1,t:none,deny,status:415,nolog,auditlog"
 SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS:Trailer "@rx .+" "id:1190002,phase:1,t:none,deny,status:415,nolog,auditlog"
-`, gate.CRSArgumentsLimit, bodyDirectives(BodyCeiling(p.Protection)))
+`, gate.EffectiveArgumentsLimit(maxArgs), bodyDirectives(maxBody))
 	fmt.Fprintf(&config, "SecAction \"id:1190006,phase:1,pass,nolog,setvar:'tx.aegrail_site=0',%s\"\n", bodyActions(p.Protection.SiteBodyLimit()))
 	renderBodyRoutes(&config, p.Protection, 0, 1190100)
 	config.WriteString(declaredBodyGuard)
@@ -100,6 +106,14 @@ SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS
 		ctl := gate.FormatCorazaExceptionCTL(exception)
 		fmt.Fprintf(&config, "    SecRule REQUEST_URI_RAW \"@rx %s\" \"t:none,%s\"\n", uriPattern, ctl)
 	}
+	// Re-declare rule 200004 after per-route exceptions so route exclusions and
+	// site-wide DisabledRules apply consistently across phase 1 and phase 2.
+	if p.Mode == "detect-only" {
+		config.WriteString("SecRule ARGUMENTS_LIMIT_REACHED \"@eq 1\" \"id:200004,phase:1,t:none,pass,nolog,auditlog,msg:'Argument limit reached; request rejected (GET/PATH args)'\"\n")
+	} else {
+		config.WriteString("SecRule ARGUMENTS_LIMIT_REACHED \"@eq 1\" \"id:200004,phase:1,t:none,deny,status:400,nolog,auditlog,msg:'Argument limit reached; request rejected (GET/PATH args)'\"\n")
+	}
+	config.WriteString("SecRule ARGUMENTS_LIMIT_REACHED \"@eq 1\" \"id:1190026,phase:1,t:none,pass,nolog,noauditlog,ctl:ruleRemoveById=200005\"\n")
 	// Include only the request rules, in the pinned order. A file added to the
 	// bundle directory later must not become active configuration.
 	rules, err := fs.Glob(coreruleset.FS, "@owasp_crs/REQUEST-*.conf")
@@ -120,8 +134,11 @@ SecRule REQUEST_HEADERS:Content-Encoding|REQUEST_HEADERS:Upgrade|REQUEST_HEADERS
 	// In detect-only, the pinned CRS anomaly verdicts record matches and pass.
 	if p.Mode == "detect-only" {
 		config.WriteString("SecRuleUpdateActionById 949110-949111 \"pass\"\n")
+		config.WriteString("SecRuleUpdateActionById 200005 \"pass,nolog,auditlog\"\n")
+	} else {
+		config.WriteString("SecRuleUpdateActionById 200005 \"nolog,auditlog\"\n")
 	}
-	config.WriteString("SecRuleUpdateActionById 200002-200005 \"nolog,auditlog\"\n")
+	config.WriteString("SecRuleUpdateActionById 200002-200003 \"nolog,auditlog\"\n")
 	config.WriteString("SecRuleUpdateActionById 200009 \"nolog,auditlog\"\n")
 	if demo {
 		fmt.Fprintf(&config, "SecRule REQUEST_HEADERS:X-AegrailGate-Demo \"@streq marker\" \"id:%d,phase:1,t:none,%s,nolog,auditlog\"\n", gate.DemoRuleID, modeAction)

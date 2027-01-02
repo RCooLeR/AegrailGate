@@ -181,6 +181,9 @@ func ruleCatalog(p Policy, demo, native bool) []RuleInfo {
 		RuleInfo{ID: 1190015, Category: "Configuration", Description: "Skip body parsing for opaque binary upload MIME types while preserving header and URI inspection", Status: "internal", Source: "AegrailGate"},
 		RuleInfo{ID: 1190016, Category: "Configuration", Description: "Use raw body processor for plain text, CSV, Markdown, NDJSON, and GraphQL payloads", Status: "internal", Source: "AegrailGate"},
 		RuleInfo{ID: 1190017, Category: "Configuration", Description: "Use JSON body processor for CSP report payloads", Status: "internal", Source: "AegrailGate"},
+		RuleInfo{ID: 1190018, Category: "Configuration", Description: "Allow Pressprout per-content-type Atom feed paths without tripping CRS 930130 on .atom/", Status: "internal", Source: "AegrailGate"},
+		RuleInfo{ID: 1190019, Category: "Configuration", Description: "Allow plain canonical path values on GET /_pressprout/consent/config without tripping CRS 932260", Status: "internal", Source: "AegrailGate"},
+		RuleInfo{ID: 1190026, Category: "Configuration", Description: "Prevent phase-2 rule 200005 from re-evaluating an already-permitted phase-1 ARGUMENTS_LIMIT_REACHED flag", Status: "internal", Source: "AegrailGate"},
 	)
 	if native {
 		result = append(result,
@@ -192,6 +195,8 @@ func ruleCatalog(p Policy, demo, native bool) []RuleInfo {
 			RuleInfo{ID: 1190007, Category: "Native request guards", Description: "Reject declared bodies over the site or route limit", Status: "internal", Source: "AegrailGate"},
 			RuleInfo{ID: 1190011, Category: "Native request guards", Description: "Reject repeated Upgrade headers", Status: "internal", Source: "AegrailGate"},
 			RuleInfo{ID: 1190012, Category: "Native request guards", Description: "Reject unsupported NPM upgrade protocols", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1190024, Category: "Native request guards", Description: "Enforce argument limit reached on query/path arguments in enforce mode", Status: "internal", Source: "AegrailGate"},
+			RuleInfo{ID: 1190025, Category: "Native request guards", Description: "Enforce argument limit reached on body arguments in enforce mode", Status: "internal", Source: "AegrailGate"},
 		)
 	}
 	if demo {

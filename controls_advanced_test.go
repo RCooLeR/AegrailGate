@@ -130,6 +130,48 @@ func TestVerifiedCrawlerFCrDNS(t *testing.T) {
 	}
 }
 
+func TestTrustedMonitorUsesFullNotFoundLimit(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	g := &siteGuard{now: func() time.Time { return now }}
+	p := effectiveProtection(nil)
+	p.RequestsPerMinute = 1200
+	p.NotFoundPerMinute = 60
+	p.CrawlerRequestsPerMinute = 120
+	p.CrawlerNotFoundPerMinute = 2
+	p.TrustedMonitorCIDRs = []string{"198.51.100.10/32"}
+	if err := p.validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+
+	// Trusted monitor with a bot User-Agent must use NotFoundPerMinute (60), not CrawlerNotFoundPerMinute (2).
+	for i := 0; i < 5; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/missing", nil)
+		req.RemoteAddr = "198.51.100.10:1234"
+		req.Header.Set("User-Agent", "TestMonitorBot/1.0")
+		if rule, status, _ := g.before(p, req); rule != 0 {
+			t.Fatalf("trusted monitor request %d blocked: rule=%d status=%d", i, rule, status)
+		}
+		g.after(p, req, http.StatusNotFound)
+	}
+
+	// Untrusted bot IP still locks out after CrawlerNotFoundPerMinute (2) 404 responses.
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/missing", nil)
+		req.RemoteAddr = "198.51.100.20:1234"
+		req.Header.Set("User-Agent", "UntrustedBot/1.0")
+		if rule, _, _ := g.before(p, req); rule != 0 {
+			t.Fatalf("untrusted bot request %d blocked early: rule=%d", i, rule)
+		}
+		g.after(p, req, http.StatusNotFound)
+	}
+	checkReq := httptest.NewRequest(http.MethodGet, "/home", nil)
+	checkReq.RemoteAddr = "198.51.100.20:1234"
+	checkReq.Header.Set("User-Agent", "UntrustedBot/1.0")
+	if rule, status, _ := g.before(p, checkReq); rule != notFoundRule || status != http.StatusTooManyRequests {
+		t.Fatalf("untrusted bot after 2 404s = rule:%d status:%d, want 429 notFoundRule", rule, status)
+	}
+}
+
 func TestMetricsExportImportAndPolicyDiff(t *testing.T) {
 	store, err := OpenDemo(t.TempDir()+"/state.json", []string{"one"})
 	if err != nil {
@@ -181,5 +223,44 @@ func TestMetricsExportImportAndPolicyDiff(t *testing.T) {
 	diffs := diffPolicies(hist[1].Policy, hist[0].Policy)
 	if len(diffs) < 2 {
 		t.Fatalf("diffs = %+v, want mode and paranoia_level diffs", diffs)
+	}
+
+	// Rate tab toggles verify_crawlers when verify_crawlers_present is submitted,
+	// and preserves it when omitted by legacy form clients.
+	rateForm := url.Values{
+		"site_id":                 {"one"},
+		"expected_version":        {"2"},
+		"section":                 {"rate"},
+		"action":                  {"apply"},
+		"rate_enabled":            {"on"},
+		"requests_per_minute":     {"1200"},
+		"not_found_per_minute":    {"60"},
+		"verify_crawlers_present": {"1"},
+		"verify_crawlers":         {"on"},
+		"ignore_404":              {"/favicon.ico\n/.well-known/security.txt"},
+	}
+	reqOn := httptest.NewRequest(http.MethodPost, "/?site=one&tab=rate", strings.NewReader(rateForm.Encode()))
+	reqOn.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recOn := httptest.NewRecorder()
+	handler.ServeHTTP(recOn, reqOn)
+	if recOn.Code != http.StatusSeeOther {
+		t.Fatalf("rate form enable verify_crawlers status=%d body=%s", recOn.Code, recOn.Body.String())
+	}
+	if !store.view("one").Sites[0].Active.Policy.Protection.VerifyCrawlers {
+		t.Fatal("verify_crawlers was not enabled via rate form")
+	}
+
+	delete(rateForm, "verify_crawlers_present")
+	delete(rateForm, "verify_crawlers")
+	rateForm.Set("expected_version", "3")
+	reqLegacy := httptest.NewRequest(http.MethodPost, "/?site=one&tab=rate", strings.NewReader(rateForm.Encode()))
+	reqLegacy.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recLegacy := httptest.NewRecorder()
+	handler.ServeHTTP(recLegacy, reqLegacy)
+	if recLegacy.Code != http.StatusSeeOther {
+		t.Fatalf("legacy rate form status=%d body=%s", recLegacy.Code, recLegacy.Body.String())
+	}
+	if !store.view("one").Sites[0].Active.Policy.Protection.VerifyCrawlers {
+		t.Fatal("legacy rate form unexpectedly cleared verify_crawlers")
 	}
 }

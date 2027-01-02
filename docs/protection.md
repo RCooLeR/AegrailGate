@@ -7,14 +7,15 @@ The shared control panel applies the same settings in an embedded application or
 
 | Setting | Default |
 |---|---:|
-| General requests per client IP per minute | 600 |
+| General requests per client IP per minute | 1200 |
 | Self-identified crawler requests per IP per minute | 120 |
-| General 404 responses per IP per minute | 30 |
+| General 404 responses per IP per minute | 60 |
 | Self-identified crawler 404 responses per IP per minute | 10 |
+| Request and 404 temporary cooldown | 1 minute |
 | Failed configured login POSTs per window | 5 |
 | Configured account-recovery/reset POSTs per window | 5 |
 | Login/recovery counting window | 10 minutes |
-| Temporary lockout | 30 minutes |
+| Login/recovery temporary lockout | 30 minutes |
 
 Rate controls, brute-force controls and WordPress probe detection are enabled independently.
 Crawler limits of zero inherit the general threshold. A crawler setting can tighten the general
@@ -48,8 +49,8 @@ allowance. Recovery attempts count every configured POST regardless of response 
 or reset tokens. HTML login forms that indicate failure with HTTP 200 need application integration
 or an appropriate failure status to contribute to this counter.
 
-404 exemptions are exact paths; defaults are `/favicon.ico`, `/robots.txt` and
-`/apple-touch-icon.png`. Login, recovery and exemption paths accept a trailing slash equivalently;
+404 exemptions are exact paths; defaults are `/favicon.ico`, `/robots.txt`,
+`/apple-touch-icon.png` and `/.well-known/security.txt`. Login, recovery and exemption paths accept a trailing slash equivalently;
 they do not accept regular expressions or wildcards. A zero 404 threshold disables that specific
 general limit. A positive crawler 404 threshold can still protect against repeated crawler misses.
 A zero recovery threshold disables recovery-attempt counting.
@@ -70,9 +71,9 @@ records even without subsequent requests. Counters and temporary locks are proce
 on restart; versioned settings and explicit access lists persist with the policy.
 
 The protection JSON fields are `rate_enabled`, `requests_per_minute`, `not_found_per_minute`,
-`crawler_requests_per_minute`, `crawler_not_found_per_minute`, `login_failures`, `reset_attempts`,
+`crawler_requests_per_minute`, `crawler_not_found_per_minute`, `verify_crawlers`, `trusted_monitor_cidrs`, `login_failures`, `reset_attempts`,
 `window_minutes`, `lockout_minutes`, optional `rate_cooldown_minutes`, `brute_force`, `wordpress_probes`, `allow_ips`, `block_ips`,
-`login_paths`, `reset_paths` and `ignore_404`. Events use fixed rule IDs 1200001 through 1200007 and
+`login_paths`, `reset_paths`, `ignore_404`, `max_body_bytes`, `max_arguments` (optional flattened argument cap override up to 1,000,000; 0 uses the default 65,536), and `route_body_limits`. Events use fixed rule IDs 1200001 through 1200007 and
 static labels; counters never retain request URLs, queries, header values or bodies.
 
 ## Private request history
